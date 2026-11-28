@@ -24,7 +24,7 @@ A server application fails at startup until each of these is fixed. See [server-
  * gRPC: Spring Boot enables servlet gRPC.
  * WebFlux: the application defines its own `SecurityWebFilterChain` bean.
 
-Client applications get no new startup failures.
+A client application fails at startup if the same client name is used for more than one client type. See [client-properties.md](client-properties.md#client-names-must-be-unique-across-client-types).
 
 ## Access changes without an error
 These changes do not fail at startup, but change who can call your application:

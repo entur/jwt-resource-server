@@ -38,6 +38,9 @@ Built-in HTTP providers now back off after a failed token request, also without 
 
 See the [client README](../../jwt-client/README.md#http-failure-backoff-and-authorization-server-protection).
 
+## Client names must be unique across client types
+Startup fails if an enabled client name is used under more than one of `entur.jwt.clients.auth0`, `entur.jwt.clients.keycloak` and `entur.jwt.clients.generic`, for example both `entur.jwt.clients.auth0.partner` and `entur.jwt.clients.keycloak.partner`. Previously only one of them was registered (as the `partner` bean), and the other was silently ignored. Rename one of the clients, or disable it with `enabled: false`.
+
 ## Other behaviour changes
  * Refresh token and revoke requests now send client authentication, like the token request: the Basic `Authorization` header and the `client_id` / `client_secret` parameters, as configured. Servers which require it for confidential clients, like Keycloak, used to reject every refresh (the client then started a new session) and every revoke on close (sessions stayed until timeout). Sessions are now refreshed and revoked, so session counts and server logs change.
  * Any 2xx response to a revoke request is accepted (Keycloak answers 204), and any 2xx token response is accepted.

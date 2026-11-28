@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
@@ -93,10 +94,48 @@ public class JwtClientAutoConfiguration {
 
         @Override
         public void postProcessBeanDefinitionRegistry(BeanDefinitionRegistry registry) {
+            Set<String> auth0 = enabled(properties.getAuth0());
+            Set<String> keycloak = enabled(properties.getKeycloak());
+            Set<String> generic = enabled(properties.getGeneric());
+
+            requireUniqueNames(auth0, keycloak, generic);
+
             // populate default values
-            add(registry, "newAuth0Instance", enabled(properties.getAuth0()));
-            add(registry, "newKeycloakInstance", enabled(properties.getKeycloak()));
-            add(registry, "newGenericInstance", enabled(properties.getGeneric()));
+            add(registry, "newAuth0Instance", auth0);
+            add(registry, "newKeycloakInstance", keycloak);
+            add(registry, "newGenericInstance", generic);
+        }
+
+        /**
+         * Fail if an enabled client name is used for more than one client type: the clients are beans named after the client,
+         * so only one of them would be registered, and the others silently ignored.
+         */
+        static void requireUniqueNames(Set<String> auth0, Set<String> keycloak, Set<String> generic) {
+            Map<String, List<String>> typesByName = new TreeMap<>();
+            addTypes(typesByName, "auth0", auth0);
+            addTypes(typesByName, "keycloak", keycloak);
+            addTypes(typesByName, "generic", generic);
+
+            List<String> duplicates = new ArrayList<>();
+            for (Entry<String, List<String>> entry : typesByName.entrySet()) {
+                if (entry.getValue().size() > 1) {
+                    List<String> paths = new ArrayList<>();
+                    for (String type : entry.getValue()) {
+                        paths.add("entur.jwt.clients." + type + "." + entry.getKey());
+                    }
+                    duplicates.add("'" + entry.getKey() + "' (" + String.join(", ", paths) + ")");
+                }
+            }
+            if (!duplicates.isEmpty()) {
+                throw new IllegalStateException("JWT client name(s) " + String.join(", ", duplicates) + " used for more than one client type. "
+                        + "The clients are beans named after the client, so only one of them would be used: rename the clients, or disable all but one using entur.jwt.clients.<type>.<name>.enabled=false.");
+            }
+        }
+
+        private static void addTypes(Map<String, List<String>> typesByName, String type, Set<String> names) {
+            for (String name : names) {
+                typesByName.computeIfAbsent(name, k -> new ArrayList<>()).add(type);
+            }
         }
 
         private Set<String> enabled(Map<String, ? extends AbstractJwtClientProperties> auth0) {
