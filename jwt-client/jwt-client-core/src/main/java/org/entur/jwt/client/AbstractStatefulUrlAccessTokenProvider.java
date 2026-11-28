@@ -166,7 +166,7 @@ public abstract class AbstractStatefulUrlAccessTokenProvider extends AbstractUrl
         }
         this.refreshToken = nextRefreshToken;
 
-        return new AccessToken(token.getAccessToken(), token.getTokenType(), time + token.getExpiresIn() * 1000);
+        return new AccessToken(token.getAccessToken(), token.getTokenType(), getExpires(time, token));
     }
 
     public RefreshToken getRefreshToken() {

@@ -10,7 +10,9 @@ import java.util.concurrent.TimeUnit;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 public class AccessTokenProviderBuilderTest {
@@ -149,6 +151,17 @@ public class AccessTokenProviderBuilderTest {
         verify(configured).setRetryAfterFallbackMillis(120_000);
 
         assertThat(builder().cached(false).health(false).retryAfter(2, TimeUnit.MINUTES).build()).isNotNull();
+    }
+
+    @Test
+    public void shouldApplyTheCacheMinimumTimeToLiveToBuiltInHttpProviders() throws Exception {
+        AbstractUrlAccessTokenProvider cached = mock(AbstractUrlAccessTokenProvider.class);
+        new AccessTokenProviderBuilder(cached).cached(10, TimeUnit.SECONDS, 15, TimeUnit.SECONDS).preemptiveCacheRefresh(false).health(false).build();
+        verify(cached).setCacheMinimumTimeToLive(10_000);
+
+        AbstractUrlAccessTokenProvider uncached = mock(AbstractUrlAccessTokenProvider.class);
+        new AccessTokenProviderBuilder(uncached).cached(false).health(false).build();
+        verify(uncached, never()).setCacheMinimumTimeToLive(anyLong());
     }
 
     private AccessTokenProviderBuilder builder() {
