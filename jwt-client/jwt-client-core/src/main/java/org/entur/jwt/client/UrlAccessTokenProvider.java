@@ -81,6 +81,8 @@ public class UrlAccessTokenProvider extends AbstractUrlAccessTokenProvider {
             connection = (HttpURLConnection) issueUrl.openConnection();
             connection.setConnectTimeout(connectTimeout);
             connection.setReadTimeout(readTimeout);
+            // do not follow redirects: the request body (with the client secret) would be sent again to the redirect target
+            connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("Content-Type", CONTENT_TYPE);
 

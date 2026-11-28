@@ -83,6 +83,8 @@ public class StatefulUrlAccessTokenProvider extends AbstractStatefulUrlAccessTok
         final HttpURLConnection c = (HttpURLConnection) url.openConnection();
         c.setConnectTimeout(connectTimeout);
         c.setReadTimeout(readTimeout);
+        // do not follow redirects: the request body (with the client secret) would be sent again to the redirect target
+        c.setInstanceFollowRedirects(false);
         c.setRequestProperty("Accept", "application/json");
         c.setRequestProperty("Content-Type", CONTENT_TYPE);
 

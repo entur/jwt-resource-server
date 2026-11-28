@@ -288,6 +288,8 @@ public class StatefulUrlAccessTokenProviderTest extends AbstractUrlAccessTokenPr
 
             // Request Headers assertions
             verify(urlConnection).setRequestProperty("Accept", "application/json");
+
+            verify(urlConnection).setInstanceFollowRedirects(false);
         }
     }
 
