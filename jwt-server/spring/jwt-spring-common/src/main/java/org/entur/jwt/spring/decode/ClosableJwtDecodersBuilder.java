@@ -64,10 +64,10 @@ public class ClosableJwtDecodersBuilder {
             DefaultJWTProcessor<SecurityContext> jwtProcessor = new DefaultJWTProcessor<>();
             JWSVerificationKeySelector keySelector = new JWSVerificationKeySelector(JWSAlgorithm.Family.SIGNATURE, jwkSource);
             jwtProcessor.setJWSKeySelector(keySelector);
-            // the claims (including expiry) are validated by the JWT validators, so disable the Nimbus verifier,
-            // which would otherwise limit the leeway to its own (one minute) clock skew
-            jwtProcessor.setJWTClaimsSetVerifier((claims, context) -> {
-            });
+            // the claims (including the expiry time) are validated by the JWT validators, so do not use the default Nimbus verifier,
+            // which would otherwise limit the leeway to its own (one minute) clock skew. Only require the expiry, as the validators
+            // accept JWTs without one
+            jwtProcessor.setJWTClaimsSetVerifier(new RequiredExpiryJwtClaimsSetVerifier<>());
 
             NimbusJwtDecoder nimbusJwtDecoder = new NimbusJwtDecoder(jwtProcessor);
             DelegatingOAuth2TokenValidator<Jwt> validators = JwtDecoderValidators.create(entry.getKey(), jwtValidators);

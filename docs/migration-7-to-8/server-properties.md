@@ -88,6 +88,7 @@ If any of these were set but silently ignored before, access rules and timing no
 ## Behaviour changes (no property involved)
  * Web: error dispatches are permitted, so errors from permit-all endpoints keep their status (400, 404, 415, 500, ...) for requests without a token, instead of 401 (403 with `entur.jwt.enabled=false`). Requests rejected by the Spring Security firewall now get 400 instead of 401. Check monitoring which keys on 401.
  * Encrypted (JWE) tokens and tokens which are not JWS are rejected as invalid.
+ * JWTs without an expiry (`exp` claim) are rejected as invalid; previously they never expired. Auth0 and Keycloak access tokens always have an expiry.
  * Required claims of type `double` accept any number, and type `integer` any whole number.
  * WebFlux: JWK lookups run on a dedicated scheduler instead of the request thread, and CORS is handled before Spring Security. Watch latency after the upgrade.
  * JWKs and access-token health recover or report correctly after failures, so alerts may behave differently.

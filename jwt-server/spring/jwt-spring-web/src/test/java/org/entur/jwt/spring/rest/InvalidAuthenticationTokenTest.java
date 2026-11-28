@@ -3,6 +3,7 @@ package org.entur.jwt.spring.rest;
 import org.entur.jwt.junit5.AccessToken;
 import org.entur.jwt.junit5.AuthorizationServer;
 import org.entur.jwt.junit5.claim.Issuer;
+import org.entur.jwt.junit5.claim.MissingClaim;
 import org.entur.jwt.junit5.headers.KeyIdHeader;
 import org.entur.jwt.junit5.sabotage.Signature;
 import org.junit.jupiter.api.Test;
@@ -98,5 +99,18 @@ public class InvalidAuthenticationTokenTest {
         ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.GET, entity, String.class);
         System.out.println(response.getHeaders().get("Location"));
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    public void testProtectedResourceWithoutExpiry(@AccessToken(audience = "mock.my.audience") @MissingClaim("exp") String header) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.add("Authorization", header);
+        HttpEntity<String> entity = new HttpEntity<String>(headers);
+
+        String url = "http://localhost:" + randomServerPort + "/protected";
+
+        ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.GET, entity, String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(response.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE)).contains("Missing expiry (exp) claim");
     }
 }

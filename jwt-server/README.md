@@ -74,7 +74,7 @@ public EnturJwtValidators enturJwtValidators() {
 }
 ```
 
-The expiry (`exp`) and not-before (`nbf`) claims are always validated: if the replacement does not validate them, validators with the configured `expires-at-leeway` and `issued-at-leeway` are added.
+The expiry (`exp`) and not-before (`nbf`) claims are always validated: if the replacement does not validate them, validators with the configured `expires-at-leeway` and `issued-at-leeway` are added. JWTs without an expiry are always rejected.
 
 The replacement is responsible for validating the audience: `entur.jwt.claims.audiences` is then neither used nor required.
 

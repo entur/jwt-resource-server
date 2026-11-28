@@ -190,6 +190,28 @@ class ClosableJwtDecodersBuilderTest {
     }
 
     @Test
+    void testRejectsTokenWithoutExpiry() throws Exception {
+        build(List.of(new JwtExpiresAtValidator(Duration.ofSeconds(120))));
+        JwtDecoder decoder = decoders.getJwtDecoders().get(ISSUER_A);
+
+        String token = token(keyA, ISSUER_A, null, null);
+
+        JwtException e = assertThrows(JwtException.class, () -> decoder.decode(token));
+        assertThat(e.getMessage()).contains("Missing expiry (exp) claim");
+    }
+
+    @Test
+    void testRejectsTokenWithoutExpiryWithoutExpiresAtValidator() throws Exception {
+        // i.e. a custom validator bean has replaced the default validators
+        build(List.of(claimValidator));
+        JwtDecoder decoder = decoders.getJwtDecoders().get(ISSUER_A);
+
+        String token = token(keyA, ISSUER_A, null, null);
+
+        assertThrows(JwtException.class, () -> decoder.decode(token));
+    }
+
+    @Test
     void testRejectsNotYetValidTokenWithoutNotBeforeValidator() throws Exception {
         // i.e. a custom validator bean has replaced the default validators
         build(List.of(claimValidator));
