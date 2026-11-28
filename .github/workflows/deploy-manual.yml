@@ -13,8 +13,15 @@ on:
 
 jobs:
   deploy-maven:
-    uses: entur/gha-maven-central/.github/workflows/maven-publish.yml@main
-    secrets: inherit
+    # workflow_dispatch can be run on any branch; only release the master branch
+    if: github.ref == 'refs/heads/master'
+    uses: entur/gha-maven-central/.github/workflows/maven-publish.yml@5110cc2182ab3a6e3d590ac45738b6f0105527ac # v1.4.0
+    secrets:
+      SONATYPE_AUTH_USER: ${{ secrets.SONATYPE_AUTH_USER }}
+      SONATYPE_AUTH_TOKEN: ${{ secrets.SONATYPE_AUTH_TOKEN }}
+      SONATYPE_GPG_KEY_PUBLIC: ${{ secrets.SONATYPE_GPG_KEY_PUBLIC }}
+      SONATYPE_GPG_KEY: ${{ secrets.SONATYPE_GPG_KEY }}
+      SONATYPE_GPG_KEY_PASSWORD: ${{ secrets.SONATYPE_GPG_KEY_PASSWORD }}
     permissions:
       contents: write
       issues: write
