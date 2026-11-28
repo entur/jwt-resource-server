@@ -17,6 +17,7 @@ import org.entur.jwt.spring.properties.MdcProperties;
 import org.entur.jwt.spring.properties.SecurityProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.AutoConfigureAfter;
 import org.springframework.boot.autoconfigure.AutoConfigureBefore;
@@ -26,9 +27,11 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.security.autoconfigure.SecurityAutoConfiguration;
+import org.springframework.boot.security.autoconfigure.actuate.web.servlet.ManagementWebSecurityAutoConfiguration;
+import org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration;
+import org.springframework.boot.security.oauth2.server.resource.autoconfigure.web.OAuth2ResourceServerWebSecurityAutoConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.security.config.BeanIds;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -39,55 +42,58 @@ import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.header.writers.XXssProtectionHeaderWriter;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.springframework.security.config.http.SessionCreationPolicy.STATELESS;
 
 @Configuration
 @ConditionalOnExpression("${entur.authorization.enabled:true} || ${entur.jwt.enabled:true}")
-@EnableConfigurationProperties({SecurityProperties.class})
+@EnableConfigurationProperties({ SecurityProperties.class })
 @AutoConfigureAfter(JwtWebAutoConfiguration.class)
-@AutoConfigureBefore(SecurityAutoConfiguration.class)
+@AutoConfigureBefore({ SecurityAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class, ManagementWebSecurityAutoConfiguration.class,
+        OAuth2ResourceServerWebSecurityAutoConfiguration.class })
 public class JwtWebSecurityChainAutoConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(JwtWebSecurityChainAutoConfiguration.class);
 
-    @Configuration
-    @ConditionalOnBean(name = BeanIds.SPRING_SECURITY_FILTER_CHAIN)
-    @ConditionalOnProperty(name = {"entur.authorization.enabled"}, havingValue = "true", matchIfMissing = true)
-    public static class AuthorizationConfigurationGuard {
-
-        public AuthorizationConfigurationGuard(SecurityFilterChain chain) {
-            throw new IllegalStateException("Authorization does not work with preexisting spring filter chain " + chain.getClass().getName() + ". Add 'entur.jwt.enabled=false' or disable this starter using @SpringBootApplication(exclude = {" + JwtWebSecurityChainAutoConfiguration.class.getName() + "}).");
-        }
-    }
-
-    @Configuration
-    @ConditionalOnBean(name = BeanIds.SPRING_SECURITY_FILTER_CHAIN)
-    @ConditionalOnProperty(name = {"entur.jwt.enabled"}, havingValue = "true", matchIfMissing = true)
-    public static class JwtConfigurationGuard {
-
-        public JwtConfigurationGuard(SecurityFilterChain chain) {
-            throw new IllegalStateException("JWT authentication does not work with preexisting spring filter chain " + chain.getClass().getName() + ". Add 'entur.jwt.enabled=false' or disable this starter using @SpringBootApplication(exclude = {" + JwtWebSecurityChainAutoConfiguration.class.getName() + "}).");
-        }
+    // Evaluate guards after nested configurations to distinguish custom chains
+    // from the starter's own chain.
+    @Bean
+    @ConditionalOnBean(SecurityFilterChain.class)
+    @ConditionalOnMissingBean(CompositeWebSecurityConfigurerAdapter.class)
+    @ConditionalOnProperty(name = { "entur.authorization.enabled" }, havingValue = "true", matchIfMissing = true)
+    public Object authorizationConfigurationGuard(ListableBeanFactory beanFactory) {
+        throw new IllegalStateException("Authorization does not work with preexisting spring filter chain " + Arrays.toString(beanFactory.getBeanNamesForType(SecurityFilterChain.class))
+                + ". Add 'entur.authorization.enabled=false' or disable this starter using @SpringBootApplication(exclude = {" + JwtWebSecurityChainAutoConfiguration.class.getSimpleName()
+                + ".class}).");
     }
 
     @Bean
-    @ConditionalOnProperty(name = {"entur.jwt.enabled"}, havingValue = "true", matchIfMissing = true)
+    @ConditionalOnBean(SecurityFilterChain.class)
+    @ConditionalOnMissingBean(CompositeWebSecurityConfigurerAdapter.class)
+    @ConditionalOnProperty(name = { "entur.jwt.enabled" }, havingValue = "true", matchIfMissing = true)
+    public Object jwtConfigurationGuard(ListableBeanFactory beanFactory) {
+        throw new IllegalStateException("JWT authentication does not work with preexisting spring filter chain " + Arrays.toString(beanFactory.getBeanNamesForType(SecurityFilterChain.class))
+                + ". Add 'entur.jwt.enabled=false' or disable this starter using @SpringBootApplication(exclude = {" + JwtWebSecurityChainAutoConfiguration.class.getSimpleName() + ".class}).");
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = { "entur.jwt.enabled" }, havingValue = "true", matchIfMissing = true)
     @ConditionalOnMissingBean(JwtAuthorityEnricher.class)
     public JwtAuthorityEnricher jwtAuthorityEnricher() {
         return new DefaultJwtAuthorityEnricher();
     }
-    
+
     @Bean
-    @ConditionalOnProperty(name = {"entur.jwt.enabled"}, havingValue = "true", matchIfMissing = true)
+    @ConditionalOnProperty(name = { "entur.jwt.enabled" }, havingValue = "true", matchIfMissing = true)
     @ConditionalOnMissingBean(UserDetailsService.class)
     public UserDetailsService userDetailsService() {
-        return new NoUserDetailsService();  // avoid the default user.
+        return new NoUserDetailsService(); // avoid the default user.
     }
 
     @Configuration
-    @ConditionalOnMissingBean(name = BeanIds.SPRING_SECURITY_FILTER_CHAIN)
+    @ConditionalOnMissingBean(SecurityFilterChain.class)
     @ConditionalOnExpression("${entur.authorization.enabled:true} || ${entur.jwt.enabled:true}")
     @EnableMethodSecurity(prePostEnabled = true, securedEnabled = true)
     public static class CompositeWebSecurityConfigurerAdapter {
@@ -113,13 +119,9 @@ public class JwtWebSecurityChainAutoConfiguration {
 
         @Bean
         @ConditionalOnExpression("${entur.jwt.enabled:true}")
-        public SecurityFilterChain filterChain(
-                HttpSecurity http,
-                ClosableJwtDecoders jwtDecoders,
-                List<JwtAuthorityEnricher> jwtAuthorityEnrichers,
-                @Autowired(required = false) JwtHeaderToIssuerMapper jwtHeaderToIssuerMapper,
-                @Autowired(required = false) JwtHeaderToIssuerMapperDecider jwtHeaderToIssuerMapperDecider
-        ) throws Exception {
+        public SecurityFilterChain filterChain(HttpSecurity http, ClosableJwtDecoders jwtDecoders, List<JwtAuthorityEnricher> jwtAuthorityEnrichers,
+                @Autowired(required = false) JwtHeaderToIssuerMapper jwtHeaderToIssuerMapper, @Autowired(required = false) JwtHeaderToIssuerMapperDecider jwtHeaderToIssuerMapperDecider)
+                throws Exception {
 
             AuthorizationProperties authorization = securityProperties.getAuthorization();
             if (authorization.isEnabled()) {
@@ -147,13 +149,7 @@ public class JwtWebSecurityChainAutoConfiguration {
                 }
 
                 boolean mapHeaderToIssuer = jwt.getDecode().getHeader().getMapToIssuer().isEnabled();
-                http.oauth2ResourceServer(new EnturOauth2ResourceServerCustomizer(
-                        jwtAuthorityEnrichers,
-                        mapHeaderToIssuer,
-                        jwtHeaderToIssuerMapper,
-                        jwtHeaderToIssuerMapperDecider,
-                        jwtDecoders
-                ));
+                http.oauth2ResourceServer(new EnturOauth2ResourceServerCustomizer(jwtAuthorityEnrichers, mapHeaderToIssuer, jwtHeaderToIssuerMapper, jwtHeaderToIssuerMapperDecider, jwtDecoders));
             }
 
             MdcProperties mdc = jwt.getMdc();
@@ -170,24 +166,15 @@ public class JwtWebSecurityChainAutoConfiguration {
 
         private static DefaultSecurityFilterChain getSecurityFilterChain(HttpSecurity http) throws Exception {
             // https://www.baeldung.com/spring-prevent-xss
-            http.headers( c -> c.xssProtection(x -> {
-                        x.headerValue(XXssProtectionHeaderWriter.HeaderValue.ENABLED_MODE_BLOCK);
-                    })
-                    .contentSecurityPolicy(contentSecurityPolicyConfig -> contentSecurityPolicyConfig.policyDirectives("script-src 'self'")));
+            http.headers(c -> c.xssProtection(x -> {
+                x.headerValue(XXssProtectionHeaderWriter.HeaderValue.ENABLED_MODE_BLOCK);
+            }).contentSecurityPolicy(contentSecurityPolicyConfig -> contentSecurityPolicyConfig.policyDirectives("script-src 'self'")));
 
-            return http
-                    .sessionManagement( c -> {
-                        c.sessionCreationPolicy(STATELESS);
-                    })
-                    .csrf(c -> c.disable())
-                    .formLogin( c -> c.disable())
-                    .httpBasic( c -> c.disable())
-                    .logout( c -> c.disable())
-                    .cors(Customizer.withDefaults())
-                    .build();
+            return http.sessionManagement(c -> {
+                c.sessionCreationPolicy(STATELESS);
+            }).csrf(c -> c.disable()).formLogin(c -> c.disable()).httpBasic(c -> c.disable()).logout(c -> c.disable()).cors(Customizer.withDefaults()).build();
         }
 
     }
-
 
 }

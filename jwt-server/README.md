@@ -426,6 +426,8 @@ entur:
 ```
 
 ## Custom security filter chain
+For the servlet starter, startup fails if the application defines its own `SecurityFilterChain` bean while JWT authentication or authorization is enabled, with or without explicit `@EnableWebSecurity`. Such a chain can intercept requests before this starter's protected chain. To use a custom chain, set both `entur.jwt.enabled=false` and `entur.authorization.enabled=false`, or exclude the starter's chain using `@SpringBootApplication(exclude = {JwtWebSecurityChainAutoConfiguration.class})`. The application must then enforce authentication and authorization in its own chain.
+
 For WebFlux, startup fails if the application defines its own `SecurityWebFilterChain` bean, as it would shadow the chain of this starter. To use a custom chain, set `entur.jwt.enabled=false` and `entur.authorization.enabled=false`, or exclude the starter's chain using `@SpringBootApplication(exclude = {JwtWebFluxSecurityAutoConfiguration.class})`.
 
 ## WebFlux JWT scheduling
