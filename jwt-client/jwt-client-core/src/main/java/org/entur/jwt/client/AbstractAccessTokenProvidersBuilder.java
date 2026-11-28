@@ -198,7 +198,7 @@ public abstract class AbstractAccessTokenProvidersBuilder<B extends AbstractAcce
             httpProvider.setRetryAfterFallbackMillis(retryAfterFallbackMillis);
             if (cached) {
                 // fail (with backoff) for access-tokens which the cache would not return, rather than request a new one on every call
-                httpProvider.setCacheMinimumTimeToLive(minimumTimeToLiveUnit.toMillis(minimumTimeToLiveUnits));
+                provider = new MinimumTimeToLiveAccessTokenProvider(httpProvider, minimumTimeToLiveUnit.toMillis(minimumTimeToLiveUnits));
             }
             provider = new ExclusiveAccessTokenProvider(provider);
         }

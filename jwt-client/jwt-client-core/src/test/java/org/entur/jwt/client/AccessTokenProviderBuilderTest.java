@@ -10,9 +10,7 @@ import java.util.concurrent.TimeUnit;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 public class AccessTokenProviderBuilderTest {
@@ -154,14 +152,25 @@ public class AccessTokenProviderBuilderTest {
     }
 
     @Test
-    public void shouldApplyTheCacheMinimumTimeToLiveToBuiltInHttpProviders() throws Exception {
-        AbstractUrlAccessTokenProvider cached = mock(AbstractUrlAccessTokenProvider.class);
-        new AccessTokenProviderBuilder(cached).cached(10, TimeUnit.SECONDS, 15, TimeUnit.SECONDS).preemptiveCacheRefresh(false).health(false).build();
-        verify(cached).setCacheMinimumTimeToLive(10_000);
+    public void shouldCheckTheCacheMinimumTimeToLiveAboveBuiltInHttpProvidersOfEachChain() throws Exception {
+        // chains built from the same HTTP provider keep their own minimum time to live
+        AbstractUrlAccessTokenProvider root = mock(AbstractUrlAccessTokenProvider.class);
 
-        AbstractUrlAccessTokenProvider uncached = mock(AbstractUrlAccessTokenProvider.class);
-        new AccessTokenProviderBuilder(uncached).cached(false).health(false).build();
-        verify(uncached, never()).setCacheMinimumTimeToLive(anyLong());
+        AccessTokenProvider cached = new AccessTokenProviderBuilder(root).cached(10, TimeUnit.SECONDS, 15, TimeUnit.SECONDS).preemptiveCacheRefresh(false).health(false).retrying(false).build();
+        AccessTokenProvider uncached = new AccessTokenProviderBuilder(root).cached(false).health(false).retrying(false).build();
+        AccessTokenProvider otherCached = new AccessTokenProviderBuilder(root).cached(20, TimeUnit.SECONDS, 15, TimeUnit.SECONDS).preemptiveCacheRefresh(false).health(false).retrying(false).build();
+
+        List<AccessTokenProvider> cachedChain = accessTokenProviders(cached);
+        assertThat(cachedChain).hasSize(4);
+        assertThat(cachedChain.get(0)).isInstanceOf(DefaultCachedAccessTokenProvider.class);
+        assertThat(cachedChain.get(1)).isInstanceOf(ExclusiveAccessTokenProvider.class);
+        assertThat(((MinimumTimeToLiveAccessTokenProvider) cachedChain.get(2)).getMinimumTimeToLive()).isEqualTo(10_000);
+        assertThat(cachedChain.get(3)).isSameInstanceAs(root);
+
+        assertThat(accessTokenProviders(uncached).stream().filter(MinimumTimeToLiveAccessTokenProvider.class::isInstance).count()).isEqualTo(0);
+
+        assertThat(((MinimumTimeToLiveAccessTokenProvider) accessTokenProviders(otherCached).get(2)).getMinimumTimeToLive()).isEqualTo(20_000);
+        assertThat(((MinimumTimeToLiveAccessTokenProvider) cachedChain.get(2)).getMinimumTimeToLive()).isEqualTo(10_000);
     }
 
     private AccessTokenProviderBuilder builder() {

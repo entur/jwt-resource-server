@@ -57,8 +57,6 @@ public abstract class AbstractUrlAccessTokenProvider implements AccessTokenProvi
 
     private volatile long retryAfterFallbackMillis = DEFAULT_RETRY_AFTER_FALLBACK_MILLIS;
     private final AtomicReference<Long> retryAfterDeadlineNanos = new AtomicReference<>();
-    // the minimum time to live of the cache above this provider (in milliseconds), or negative if there is no cache
-    private volatile long cacheMinimumTimeToLive = -1;
 
     public AbstractUrlAccessTokenProvider(URL issueUrl, Map<String, Object> parameters, Map<String, Object> headers) {
         super();
@@ -310,24 +308,6 @@ public abstract class AbstractUrlAccessTokenProvider implements AccessTokenProvi
         // NOOP, access-tokens are stateless
     }
 
-    /**
-     * Set the minimum time to live of the cache above this provider. If set, a response with an access-token which expires
-     * within this time is a failure (with backoff), as the cache would not return the access-token. Otherwise every call
-     * would request a new access-token.
-     *
-     * @param minimumTimeToLive minimum time to live in milliseconds, or negative if there is no cache
-     */
-    public void setCacheMinimumTimeToLive(long minimumTimeToLive) {
-        this.cacheMinimumTimeToLive = minimumTimeToLive;
-    }
-
-    /**
-     * @return the minimum time to live of the cache above this provider in milliseconds, or negative if there is no cache
-     */
-    public long getCacheMinimumTimeToLive() {
-        return cacheMinimumTimeToLive;
-    }
-
     protected void validate(ClientCredentialsResponse clientCredentialsResponse) throws AccessTokenUnavailableException {
         if (clientCredentialsResponse == null) {
             throw new AccessTokenUnavailableException("Response body is empty");
@@ -344,12 +324,6 @@ public abstract class AbstractUrlAccessTokenProvider implements AccessTokenProvi
         long expiresIn = clientCredentialsResponse.getExpiresIn();
         if (expiresIn <= 0) {
             throw new AccessTokenUnavailableException("Expires-in must be positive, was " + expiresIn);
-        }
-        long minimumTimeToLive = this.cacheMinimumTimeToLive;
-        // (toMillis saturates instead of overflowing)
-        if (minimumTimeToLive >= 0 && TimeUnit.SECONDS.toMillis(expiresIn) <= minimumTimeToLive) {
-            throw new AccessTokenUnavailableException("Access-token expires in " + expiresIn + " seconds, which is not more than the cache minimum time to live of "
-                    + TimeUnit.MILLISECONDS.toSeconds(minimumTimeToLive) + " seconds; lower the minimum time to live, or increase the access-token lifetime");
         }
     }
 }

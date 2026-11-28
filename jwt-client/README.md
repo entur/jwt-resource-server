@@ -187,8 +187,8 @@ entur:
 Note that
 
  * proper configuration of `minimum-time-to-live` depends on the so-called expiry `leeway` configure in the remote service you'll be calling using the access-token.
- * a response with an access-token which expires within `minimum-time-to-live` (or with a non-positive `expires_in`) is a failure, with the usual backoff, as the cache would not return the access-token. Lower `minimum-time-to-live` if the authorization server issues such short-lived access-tokens.
  * access-token lifetimes (`expires_in`) of more than 30 days are shortened to 30 days, so that the access-token is still refreshed.
+ * a response with an access-token which expires within `minimum-time-to-live` (after shortening), or with a non-positive `expires_in`, is a failure, with the usual backoff, as the cache would not return the access-token. Lower `minimum-time-to-live` if the authorization server issues such short-lived access-tokens.
  * eager preemptive-refresh is triggered by the `ContextStartedEvent` event, which Spring applications must implicitly invoke `.start()` to publish. For example using
 
 ```

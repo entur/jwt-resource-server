@@ -273,28 +273,6 @@ public class UrlAccessTokenProviderTest extends AbstractUrlAccessTokenProviderTe
     }
 
     @Test
-    public void shouldFailWithBackoffWhenAccessTokenExpiresWithinCacheMinimumTimeToLive() throws Exception {
-        try (UrlAccessTokenProvider provider = providerForExpiresIn(15)) {
-            provider.setCacheMinimumTimeToLive(TimeUnit.SECONDS.toMillis(15));
-
-            AccessTokenRetryAfterException failure = assertThrows(AccessTokenRetryAfterException.class, () -> provider.getAccessToken(false));
-            assertThat(failure).hasMessageThat().contains("cache minimum time to live of 15 seconds");
-
-            assertThrows(AccessTokenRetryAfterException.class, () -> provider.getAccessToken(false));
-            verify(urlConnection, times(1)).getResponseCode();
-        }
-    }
-
-    @Test
-    public void shouldAcceptAccessTokenWhichOutlivesCacheMinimumTimeToLive() throws Exception {
-        try (UrlAccessTokenProvider provider = providerForExpiresIn(16)) {
-            provider.setCacheMinimumTimeToLive(TimeUnit.SECONDS.toMillis(15));
-
-            assertThat(provider.getAccessToken(false).getExpires()).isEqualTo(1_000_000L + 16_000L);
-        }
-    }
-
-    @Test
     public void shouldAcceptShortLivedAccessTokenWithoutCache() throws Exception {
         try (UrlAccessTokenProvider provider = providerForExpiresIn(1)) {
             assertThat(provider.getAccessToken(false).getExpires()).isEqualTo(1_000_000L + 1_000L);
