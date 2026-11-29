@@ -17,11 +17,12 @@ import org.entur.jwt.spring.properties.MdcProperties;
 import org.entur.jwt.spring.properties.SecurityProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ListableBeanFactory;
+import org.springframework.beans.factory.BeanFactoryUtils;
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfigureAfter;
 import org.springframework.boot.autoconfigure.AutoConfigureBefore;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -32,6 +33,7 @@ import org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSec
 import org.springframework.boot.security.oauth2.server.resource.autoconfigure.web.OAuth2ResourceServerWebSecurityAutoConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -40,6 +42,7 @@ import org.springframework.security.web.DefaultSecurityFilterChain;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.header.writers.XXssProtectionHeaderWriter;
+import org.springframework.util.ClassUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -57,25 +60,38 @@ public class JwtWebSecurityChainAutoConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(JwtWebSecurityChainAutoConfiguration.class);
 
-    // Evaluate guards after nested configurations to distinguish custom chains
-    // from the starter's own chain.
+    // Eager bean initialization sees all definitions, including later
+    // auto-configurations.
     @Bean
-    @ConditionalOnBean(SecurityFilterChain.class)
-    @ConditionalOnMissingBean(CompositeWebSecurityConfigurerAdapter.class)
+    @Lazy(false)
     @ConditionalOnProperty(name = { "entur.authorization.enabled" }, havingValue = "true", matchIfMissing = true)
-    public Object authorizationConfigurationGuard(ListableBeanFactory beanFactory) {
-        throw new IllegalStateException("Authorization does not work with preexisting spring filter chain " + Arrays.toString(beanFactory.getBeanNamesForType(SecurityFilterChain.class))
-                + ". Add 'entur.authorization.enabled=false' or disable this starter using @SpringBootApplication(exclude = {" + JwtWebSecurityChainAutoConfiguration.class.getSimpleName()
-                + ".class}).");
+    public InitializingBean authorizationConfigurationGuard(ConfigurableListableBeanFactory beanFactory) {
+        return () -> rejectCustomSecurityFilterChains(beanFactory, "Authorization", "entur.authorization.enabled");
     }
 
     @Bean
-    @ConditionalOnBean(SecurityFilterChain.class)
-    @ConditionalOnMissingBean(CompositeWebSecurityConfigurerAdapter.class)
+    @Lazy(false)
     @ConditionalOnProperty(name = { "entur.jwt.enabled" }, havingValue = "true", matchIfMissing = true)
-    public Object jwtConfigurationGuard(ListableBeanFactory beanFactory) {
-        throw new IllegalStateException("JWT authentication does not work with preexisting spring filter chain " + Arrays.toString(beanFactory.getBeanNamesForType(SecurityFilterChain.class))
-                + ". Add 'entur.jwt.enabled=false' or disable this starter using @SpringBootApplication(exclude = {" + JwtWebSecurityChainAutoConfiguration.class.getSimpleName() + ".class}).");
+    public InitializingBean jwtConfigurationGuard(ConfigurableListableBeanFactory beanFactory) {
+        return () -> rejectCustomSecurityFilterChains(beanFactory, "JWT authentication", "entur.jwt.enabled");
+    }
+
+    private static void rejectCustomSecurityFilterChains(ConfigurableListableBeanFactory beanFactory, String protection, String optOutProperty) {
+        List<String> customChains = Arrays.stream(BeanFactoryUtils.beanNamesForTypeIncludingAncestors(beanFactory, SecurityFilterChain.class, true, false))
+                .filter(name -> !isStarterSecurityFilterChain(beanFactory, name)).toList();
+        if (!customChains.isEmpty()) {
+            throw new IllegalStateException(protection + " does not work with preexisting spring filter chain " + customChains + ". Add '" + optOutProperty
+                    + "=false' or disable this starter using @SpringBootApplication(exclude = {" + JwtWebSecurityChainAutoConfiguration.class.getSimpleName() + ".class}).");
+        }
+    }
+
+    private static boolean isStarterSecurityFilterChain(ConfigurableListableBeanFactory beanFactory, String beanName) {
+        if (!beanFactory.containsBeanDefinition(beanName)) {
+            return false;
+        }
+        String factoryBeanName = beanFactory.getBeanDefinition(beanName).getFactoryBeanName();
+        Class<?> factoryType = factoryBeanName != null ? beanFactory.getType(factoryBeanName, false) : null;
+        return factoryType != null && ClassUtils.getUserClass(factoryType) == CompositeWebSecurityConfigurerAdapter.class;
     }
 
     @Bean
