@@ -158,6 +158,8 @@ private AccessTokenProvider firstAccessTokenProvider;
 private AccessTokenProvider secondAccessTokenProvider;
 ```
 
+The client names are bean names, so each enabled client must have a unique name across `entur.jwt.clients.auth0`, `entur.jwt.clients.keycloak` and `entur.jwt.clients.generic`; startup fails otherwise.
+
 ### Testing
 To mock `AccessTokenProvider` use either `@MockBean` or override the bean by id (i.e. `myFirstClient` and/or `mySecondClient` in the above examples).
 
