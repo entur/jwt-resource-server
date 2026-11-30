@@ -264,6 +264,8 @@ public class UrlAccessTokenProviderTest extends AbstractUrlAccessTokenProviderTe
 
             // Request Headers assertions
             verify(urlConnection).setRequestProperty("Accept", "application/json");
+
+            verify(urlConnection).setInstanceFollowRedirects(false);
         }
     }
 }
