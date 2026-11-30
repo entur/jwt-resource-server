@@ -11,6 +11,7 @@ import org.entur.jwt.spring.ReactiveJwtMonoConverter;
 import org.entur.jwt.spring.decode.JwtDecoderValidators;
 import org.entur.jwt.spring.decode.JwtHeaderToIssuerMapperDecider;
 import org.entur.jwt.spring.decode.JwtHeaderToIssuerMapper;
+import org.entur.jwt.spring.decode.RequiredExpiryJwtClaimsSetVerifier;
 import org.entur.jwt.spring.properties.JwtDecodeProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,9 +82,9 @@ public class ReactiveEnturOauth2ResourceServerCustomizer implements Customizer<S
 
             // no JWS key selector, as the converter selects the keys
             DefaultJWTProcessor<SecurityContext> jwtProcessor = new DefaultJWTProcessor<>();
-            // the claims (including expiry) are validated by the JWT validators
-            jwtProcessor.setJWTClaimsSetVerifier((claims, context) -> {
-            });
+            // the claims (including the expiry time) are validated by the JWT validators; only require the expiry,
+            // as the validators accept JWTs without one
+            jwtProcessor.setJWTClaimsSetVerifier(new RequiredExpiryJwtClaimsSetVerifier<>());
 
             ReactiveJwtMonoConverter reactiveConverter = new ReactiveJwtMonoConverter(jwtProcessor, verificationKeySelector, jwtProcessingScheduler);
 

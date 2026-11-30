@@ -3,6 +3,7 @@ package org.entur.jwt.spring.rest;
 import org.entur.jwt.junit5.AccessToken;
 import org.entur.jwt.junit5.AuthorizationServer;
 import org.entur.jwt.junit5.claim.Issuer;
+import org.entur.jwt.junit5.claim.MissingClaim;
 import org.entur.jwt.junit5.headers.KeyIdHeader;
 import org.entur.jwt.junit5.sabotage.Signature;
 import org.junit.jupiter.api.BeforeEach;
@@ -91,6 +92,17 @@ public class InvalidAuthenticationTokenTest {
                 .expectStatus().isUnauthorized()
                 .returnResult(String.class)
                 .getResponseHeaders();
+    }
+
+    @Test
+    public void testProtectedResourceWithoutExpiry(@AccessToken(audience = "mock.my.audience") @MissingClaim("exp") String header) {
+        webTestClient
+                .get()
+                .uri("/protected")
+                .header("Authorization", header)
+                .exchange()
+                // (the reactive converter does not include the cause in the error description)
+                .expectStatus().isUnauthorized();
     }
 
 }
