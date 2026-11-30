@@ -43,6 +43,9 @@ public abstract class AbstractUrlAccessTokenProvider implements AccessTokenProvi
     /** Longest delay taken from the response of a failed request, in milliseconds. Longer delays are shortened, so that one bad response cannot disable the provider until restart. */
     public static final long MAX_RETRY_AFTER_MILLIS = 3_600_000;
 
+    /** Longest access-token lifetime taken from a response, in seconds (30 days, the longest Auth0 allows). Longer lifetimes are shortened, so that the access-token is still refreshed (and the expiry does not overflow). */
+    public static final long MAX_EXPIRES_IN_SECONDS = TimeUnit.DAYS.toSeconds(30);
+
     private static final String RETRY_AFTER_HEADER = "Retry-After";
     // Auth0 and Okta respectively; both are UNIX timestamps in seconds
     private static final String RATE_LIMIT_RESET_HEADER = "X-RateLimit-Reset";
@@ -283,7 +286,21 @@ public abstract class AbstractUrlAccessTokenProvider implements AccessTokenProvi
             throw recordFailure(e);
         }
 
-        return new AccessToken(token.getAccessToken(), token.getTokenType(), time + token.getExpiresIn() * 1000);
+        return new AccessToken(token.getAccessToken(), token.getTokenType(), getExpires(time, token));
+    }
+
+    /**
+     * @param time time of the request, in milliseconds since the epoch
+     * @param token validated response
+     * @return expiry of the access-token, in milliseconds since the epoch; at most {@link #MAX_EXPIRES_IN_SECONDS} after the request
+     */
+    protected long getExpires(long time, ClientCredentialsResponse token) {
+        long expiresIn = token.getExpiresIn();
+        if (expiresIn > MAX_EXPIRES_IN_SECONDS) {
+            LOGGER.warn("Access-token expires in {} seconds; using {} seconds instead", expiresIn, MAX_EXPIRES_IN_SECONDS);
+            expiresIn = MAX_EXPIRES_IN_SECONDS;
+        }
+        return time + TimeUnit.SECONDS.toMillis(expiresIn);
     }
 
     @Override
@@ -303,6 +320,10 @@ public abstract class AbstractUrlAccessTokenProvider implements AccessTokenProvi
         }
         if (clientCredentialsResponse.getAccessToken() == null) {
             throw new AccessTokenUnavailableException("Access-token is not specified");
+        }
+        long expiresIn = clientCredentialsResponse.getExpiresIn();
+        if (expiresIn <= 0) {
+            throw new AccessTokenUnavailableException("Expires-in must be positive, was " + expiresIn);
         }
     }
 }

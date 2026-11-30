@@ -151,6 +151,28 @@ public class AccessTokenProviderBuilderTest {
         assertThat(builder().cached(false).health(false).retryAfter(2, TimeUnit.MINUTES).build()).isNotNull();
     }
 
+    @Test
+    public void shouldCheckTheCacheMinimumTimeToLiveAboveBuiltInHttpProvidersOfEachChain() throws Exception {
+        // chains built from the same HTTP provider keep their own minimum time to live
+        AbstractUrlAccessTokenProvider root = mock(AbstractUrlAccessTokenProvider.class);
+
+        AccessTokenProvider cached = new AccessTokenProviderBuilder(root).cached(10, TimeUnit.SECONDS, 15, TimeUnit.SECONDS).preemptiveCacheRefresh(false).health(false).retrying(false).build();
+        AccessTokenProvider uncached = new AccessTokenProviderBuilder(root).cached(false).health(false).retrying(false).build();
+        AccessTokenProvider otherCached = new AccessTokenProviderBuilder(root).cached(20, TimeUnit.SECONDS, 15, TimeUnit.SECONDS).preemptiveCacheRefresh(false).health(false).retrying(false).build();
+
+        List<AccessTokenProvider> cachedChain = accessTokenProviders(cached);
+        assertThat(cachedChain).hasSize(4);
+        assertThat(cachedChain.get(0)).isInstanceOf(DefaultCachedAccessTokenProvider.class);
+        assertThat(cachedChain.get(1)).isInstanceOf(ExclusiveAccessTokenProvider.class);
+        assertThat(((MinimumTimeToLiveAccessTokenProvider) cachedChain.get(2)).getMinimumTimeToLive()).isEqualTo(10_000);
+        assertThat(cachedChain.get(3)).isSameInstanceAs(root);
+
+        assertThat(accessTokenProviders(uncached).stream().filter(MinimumTimeToLiveAccessTokenProvider.class::isInstance).count()).isEqualTo(0);
+
+        assertThat(((MinimumTimeToLiveAccessTokenProvider) accessTokenProviders(otherCached).get(2)).getMinimumTimeToLive()).isEqualTo(20_000);
+        assertThat(((MinimumTimeToLiveAccessTokenProvider) cachedChain.get(2)).getMinimumTimeToLive()).isEqualTo(10_000);
+    }
+
     private AccessTokenProviderBuilder builder() {
         return new AccessTokenProviderBuilder(rootProvider);
     }

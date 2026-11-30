@@ -242,6 +242,52 @@ public class UrlAccessTokenProviderTest extends AbstractUrlAccessTokenProviderTe
         }
     }
 
+    private UrlAccessTokenProvider providerForExpiresIn(long expiresIn) throws Exception {
+        String body = "{\"access_token\": \"x.y.z\", \"token_type\": \"Bearer\", \"expires_in\": " + expiresIn + "}";
+        when(urlConnection.getInputStream()).thenReturn(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+
+        return new UrlAccessTokenProvider(mockUrl, Collections.emptyMap(), Collections.emptyMap(), 15000, 15000) {
+            @Override
+            protected long nanoTime() {
+                return 0L;
+            }
+
+            @Override
+            protected long currentTimeMillis() {
+                return 1_000_000L;
+            }
+        };
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, -1})
+    public void shouldFailWithBackoffWhenExpiresInIsNotPositive(long expiresIn) throws Exception {
+        try (UrlAccessTokenProvider provider = providerForExpiresIn(expiresIn)) {
+            AccessTokenRetryAfterException failure = assertThrows(AccessTokenRetryAfterException.class, () -> provider.getAccessToken(false));
+            assertThat(failure).hasMessageThat().contains("Expires-in must be positive");
+
+            // deferred until the backoff has elapsed, i.e. no new request
+            assertThrows(AccessTokenRetryAfterException.class, () -> provider.getAccessToken(false));
+            verify(urlConnection, times(1)).getResponseCode();
+        }
+    }
+
+    @Test
+    public void shouldAcceptShortLivedAccessTokenWithoutCache() throws Exception {
+        try (UrlAccessTokenProvider provider = providerForExpiresIn(1)) {
+            assertThat(provider.getAccessToken(false).getExpires()).isEqualTo(1_000_000L + 1_000L);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {2_592_001L, 922_337_203_685_477_580L})
+    public void shouldShortenLongAccessTokenLifetime(long expiresIn) throws Exception {
+        // the latter would overflow when converted to milliseconds
+        try (UrlAccessTokenProvider provider = providerForExpiresIn(expiresIn)) {
+            assertThat(provider.getAccessToken(false).getExpires()).isEqualTo(1_000_000L + TimeUnit.SECONDS.toMillis(AbstractUrlAccessTokenProvider.MAX_EXPIRES_IN_SECONDS));
+        }
+    }
+
     @Test
     public void shouldConfigureURLConnection() throws Exception {
         when(urlConnection.getInputStream()).thenReturn(getClass().getResourceAsStream("/auth0ClientCredentialsResponse.json"));
