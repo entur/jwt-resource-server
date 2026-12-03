@@ -128,7 +128,7 @@ flowchart TD
 
 Normal positive delays are used as calculated. The one-second floor applies to error-recovery delays and overdue-valid-entry delays, not to every normally scheduled refresh.
 
-Replacement validation still uses the time captured for the calling load. Scheduling deliberately uses the later, post-fetch time: a token that becomes unusable during a slow fetch can therefore take the unusable-entry scheduling branch even if the load-time validity check accepts it.
+Replacement validation rechecks the clock after the blocking load, and scheduling uses the post-fetch time too. A token that becomes unusable during a slow fetch is rejected by the calling load and takes the unusable-entry scheduling branch.
 
 ## 4. Failed refresh: automatic retry after one minute
 

@@ -98,7 +98,8 @@ public class DefaultCachedAccessTokenProvider extends AbstractCachedAccessTokenP
                 throw new AccessTokenUnavailableException("Timeout while waiting for refreshed cache (limit of " + refreshTimeout + "ms exceed).");
             }
 
-            if (cache != null && cache.isValid(time)) {
+            // Recheck after blocking, without moving before the request time if the clock moved backwards.
+            if (cache != null && cache.isValid(Math.max(time, currentTimeMillis()))) {
                 return cache;
             }
 
@@ -120,6 +121,10 @@ public class DefaultCachedAccessTokenProvider extends AbstractCachedAccessTokenP
 
     protected AccessTokenCacheItem createCacheItem(long time, AccessToken accessToken) {
         return new AccessTokenCacheItem(accessToken, accessToken.getExpires() - minimumTimeToLive, Long.MAX_VALUE);
+    }
+
+    protected long currentTimeMillis() {
+        return System.currentTimeMillis();
     }
 
     ReentrantLock getLock() {

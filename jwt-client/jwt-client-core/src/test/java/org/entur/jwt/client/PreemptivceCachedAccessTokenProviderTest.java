@@ -689,6 +689,27 @@ public class PreemptivceCachedAccessTokenProviderTest extends AbstractDelegatePr
         assertThat(provider.getCachedAccessToken()).isSameInstanceAs(refreshedAccessToken);
     }
 
+    @ParameterizedTest
+    @ValueSource(longs = { 11, 1011 })
+    public void shouldRejectTokenThatBecomesUnusableDuringForegroundLoad(long loadTime) throws Exception {
+        TestPreemptiveProvider timed = newEagerProvider(directExecutor());
+        provider = timed;
+        long start = timed.currentTimeMillis();
+        AccessToken shortLived = new AccessToken("short-lived", "bearer", start + provider.getMinimumTimeToLive() + 10);
+        when(fallback.getAccessToken(false)).thenAnswer(invocation -> {
+            timed.advance(loadTime, TimeUnit.MILLISECONDS);
+            return shortLived;
+        }).thenReturn(refreshedAccessToken);
+
+        assertThrows(AccessTokenUnavailableException.class, () -> provider.getAccessToken(start, false));
+        assertThat(provider.getCachedAccessToken(timed.currentTimeMillis())).isNull();
+        assertThat(provider.getEagerScheduledFuture().getDelay(TimeUnit.SECONDS)).isEqualTo(60L);
+
+        timed.advance(60, TimeUnit.SECONDS);
+        ((Runnable) provider.getEagerScheduledFuture()).run();
+        assertThat(provider.getCachedAccessToken(timed.currentTimeMillis())).isSameInstanceAs(refreshedAccessToken);
+    }
+
     @Test
     public void shouldKeepEagerRetryAfterForegroundRefreshReturnsExpiredReplacement() throws Exception {
         TestPreemptiveProvider timed = newEagerProvider(directExecutor());
