@@ -15,8 +15,10 @@ import java.util.List;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertNotNull;
@@ -325,6 +327,47 @@ public class PreemptivceCachedAccessTokenProviderTest extends AbstractDelegatePr
 
         assertThat(provider.getAccessToken(provider.getExpires(1), false)).isSameInstanceAs(refreshedAccessToken);
         verify(fallback, times(3)).getAccessToken(false);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    public void shouldRecoverAfterBackgroundSubmissionIsRejected(boolean eager) throws Exception {
+        AtomicInteger submissions = new AtomicInteger();
+        ExecutorService executor = mock(ExecutorService.class);
+        doAnswer(invocation -> {
+            if (submissions.incrementAndGet() == 1) {
+                throw new RejectedExecutionException("Temporarily full");
+            }
+            invocation.getArgument(0, Runnable.class).run();
+            return null;
+        }).when(executor).execute(any(Runnable.class));
+        TestPreemptiveProvider timed = new TestPreemptiveProvider(fallback, 15_000, 60_000, eager, executor);
+        provider = timed;
+        when(fallback.getAccessToken(false)).thenReturn(accessToken).thenReturn(refreshedAccessToken);
+
+        provider.getAccessToken(false);
+        long refreshTime = provider.getRefreshable(1);
+        ScheduledFuture<?> first = provider.getEagerScheduledFuture();
+        if (eager) {
+            ((Runnable) first).run();
+            assertThat(provider.getEagerScheduledFuture()).isNotSameInstanceAs(first);
+            assertThat(provider.getEagerScheduledFuture().getDelay(TimeUnit.SECONDS)).isEqualTo(60L);
+        } else {
+            assertThat(provider.getAccessToken(refreshTime, false)).isSameInstanceAs(accessToken);
+        }
+        assertThat(provider.getCachedAccessToken()).isSameInstanceAs(accessToken);
+        assertThat(provider.getAccessToken(refreshTime, false)).isSameInstanceAs(accessToken);
+        assertThat(submissions.get()).isEqualTo(1);
+
+        timed.advance(eager ? 60 : 15, TimeUnit.SECONDS);
+        if (eager) {
+            ((Runnable) provider.getEagerScheduledFuture()).run();
+        } else {
+            provider.getAccessToken(refreshTime, false);
+        }
+        assertThat(provider.getCachedAccessToken()).isSameInstanceAs(refreshedAccessToken);
+        assertThat(submissions.get()).isEqualTo(2);
+        verify(fallback, times(2)).getAccessToken(false);
     }
 
     @ParameterizedTest

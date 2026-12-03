@@ -250,7 +250,7 @@ The default health decorator requests a token when its last recorded provider re
 
 Disabling preemptive refresh leaves ordinary caching: usable entries are returned and empty, unusable, or forced loads use the reload path. Disabling caching removes the cache refresh mechanisms, **not HTTP backoff**. Health-triggered token loads use the same source gate.
 
-On close, new preemptive work is skipped and an owned worker executor is shut down. An already-submitted task can still finish; callers must stop using a closed provider. This guide assumes that executors accept every submitted task, so an externally managed executor must remain available while the provider is in use.
+On close, new preemptive work is skipped and an owned worker executor is shut down. An already-submitted task can still finish; callers must stop using a closed provider. Rejected worker submissions are logged and handled as failed background refreshes, including cooldowns and eager retry scheduling. An externally managed executor must become available again for background refresh to recover.
 
 ## 9. Authorization-server load protection and its limits
 

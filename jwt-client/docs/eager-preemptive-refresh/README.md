@@ -328,7 +328,7 @@ sequenceDiagram
     Cache->>Timer: Shut down scheduled executor
 ```
 
-Scheduling and closing share the same monitor, so an in-flight completion cannot establish another eager timer after close. Closing also closes the underlying provider; a caller-supplied worker executor is shut down only when its ownership flag requests that. Do not use the provider after close or assume cancellation can stop every in-flight HTTP operation. This guide assumes that executors accept every submitted task, so an externally managed executor must remain available while the provider is in use.
+Scheduling and closing share the same monitor, so an in-flight completion cannot establish another eager timer after close. Closing also closes the underlying provider; a caller-supplied worker executor is shut down only when its ownership flag requests that. Do not use the provider after close or assume cancellation can stop every in-flight HTTP operation. Rejected worker submissions are logged and handled as failed background refreshes, including cooldowns and eager retry scheduling. An externally managed executor must become available again for background refresh to recover.
 
 ## 10. Authorization-server load protection
 
