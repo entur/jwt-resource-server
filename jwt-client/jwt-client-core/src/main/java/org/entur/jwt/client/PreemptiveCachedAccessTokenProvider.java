@@ -311,37 +311,45 @@ public class PreemptiveCachedAccessTokenProvider extends DefaultCachedAccessToke
                 if (deferDuringErrorCooldown(cache, forceRefresh)) {
                     return;
                 }
+                // still no update is in progress, so we start one.
                 refreshingCache.set(cache);
+
+                // run update in the background
                 try {
                     executorService.execute(() -> {
                         try {
                             PreemptiveCachedAccessTokenProvider.super.getAccessTokenBlocking(time, cache);
                         } catch (Exception e) {
-                            preemptiveRefreshFailed(cache, e);
+                            if (e instanceof AccessTokenRetryAfterException retryAfter) {
+                                retryAfterDeadlineNanos = retryAfter.getRetryAfterDeadlineNanos();
+                            }
+                            lastPreemptiveFailureNanos = nanoTime();
+                            refreshingCache.compareAndSet(cache, null);
+                            LOGGER.warn("Preemptive access-token refresh failed", e);
+                            if (scheduledExecutorService != null) {
+                                // A rejected replacement may already have overwritten the old cache.
+                                AccessTokenCacheItem current = this.cache;
+                                if (current == cache || !current.isValid(currentTimeMillis())) {
+                                    long remaining = remainingCooldownNanos(true);
+                                    schedulePreemptiveRefresh(current, Math.max(1000L, remaining <= 0 ? 0 : TimeUnit.NANOSECONDS.toMillis(remaining - 1) + 1));
+                                }
+                            }
                         }
                     });
                 } catch (RejectedExecutionException e) {
-                    preemptiveRefreshFailed(cache, e);
+                    lastPreemptiveFailureNanos = nanoTime();
+                    refreshingCache.compareAndSet(cache, null);
+                    LOGGER.warn("Preemptive access-token refresh failed", e);
+                    if (scheduledExecutorService != null) {
+                        AccessTokenCacheItem current = this.cache;
+                        if (current == cache || !current.isValid(currentTimeMillis())) {
+                            long remaining = remainingCooldownNanos(true);
+                            schedulePreemptiveRefresh(current, Math.max(1000L, remaining <= 0 ? 0 : TimeUnit.NANOSECONDS.toMillis(remaining - 1) + 1));
+                        }
+                    }
                 }
             } finally {
                 lazyLock.unlock();
-            }
-        }
-    }
-
-    private void preemptiveRefreshFailed(AccessTokenCacheItem cache, Exception failure) {
-        if (failure instanceof AccessTokenRetryAfterException retryAfter) {
-            retryAfterDeadlineNanos = retryAfter.getRetryAfterDeadlineNanos();
-        }
-        lastPreemptiveFailureNanos = nanoTime();
-        refreshingCache.compareAndSet(cache, null);
-        LOGGER.warn("Preemptive access-token refresh failed", failure);
-        if (scheduledExecutorService != null) {
-            // A rejected replacement may already have overwritten the old cache.
-            AccessTokenCacheItem current = this.cache;
-            if (current == cache || !current.isValid(currentTimeMillis())) {
-                long remaining = remainingCooldownNanos(true);
-                schedulePreemptiveRefresh(current, Math.max(1000L, remaining <= 0 ? 0 : TimeUnit.NANOSECONDS.toMillis(remaining - 1) + 1));
             }
         }
     }
