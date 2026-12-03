@@ -87,7 +87,7 @@ flowchart TD
     Gate -->|No| Fetch["Call the underlying provider chain"]
     Fetch -->|Exception| Failure["Propagate the exception<br/>Cache not replaced by this load"]
     Fetch -->|Token B returned| Store["Install cache entry B"]
-    Reuse --> Validate{"Entry usable at the<br/>captured request time?"}
+    Reuse --> Validate{"Entry usable at the<br/>current time after reload?"}
     Store --> Validate
     Validate -->|Yes| Return["Return the replacement token"]
     Validate -->|No| Unavailable

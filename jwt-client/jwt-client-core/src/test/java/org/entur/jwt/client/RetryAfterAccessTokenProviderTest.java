@@ -398,7 +398,12 @@ class RetryAfterAccessTokenProviderTest {
     @Test
     void shouldServeCachedTokensButRejectForcedAndExpiredLoadsDuringBackoff() throws Exception {
         TestProvider http = new TestProvider();
-        try (DefaultCachedAccessTokenProvider cache = new DefaultCachedAccessTokenProvider(http, 1000, 1000)) {
+        try (DefaultCachedAccessTokenProvider cache = new DefaultCachedAccessTokenProvider(http, 1000, 1000) {
+            @Override
+            protected long currentTimeMillis() {
+                return http.nowMillis;
+            }
+        }) {
             AccessToken token = cache.getAccessToken(http.nowMillis, false);
             http.headerFailure = true;
             http.header = "1200";

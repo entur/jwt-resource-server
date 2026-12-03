@@ -368,6 +368,7 @@ public class PreemptiveCachedAccessTokenProvider extends DefaultCachedAccessToke
         return System.nanoTime();
     }
 
+    @Override
     protected long currentTimeMillis() {
         return System.currentTimeMillis();
     }
