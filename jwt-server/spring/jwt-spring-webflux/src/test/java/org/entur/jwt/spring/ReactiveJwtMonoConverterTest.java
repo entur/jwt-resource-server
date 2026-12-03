@@ -34,6 +34,8 @@ import com.nimbusds.jwt.proc.DefaultJWTProcessor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.jwt.JwtException;
@@ -43,6 +45,9 @@ import org.springframework.security.oauth2.server.resource.InvalidBearerTokenExc
 import org.springframework.security.oauth2.server.resource.authentication.BearerTokenAuthenticationToken;
 import org.springframework.security.oauth2.server.resource.authentication.JwtReactiveAuthenticationManager;
 import reactor.core.Disposable;
+import reactor.core.Disposables;
+import reactor.core.Scannable;
+import reactor.core.publisher.Hooks;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
@@ -166,7 +171,7 @@ class ReactiveJwtMonoConverterTest {
         }
     }
 
-    // counts the lookups which have finished, i.e. also published their result
+    // counts the lookup batches which have finished, i.e. also published their results
     private static class CountingScheduler implements Scheduler {
 
         private final Scheduler delegate;
@@ -299,11 +304,73 @@ class ReactiveJwtMonoConverterTest {
         assertThat(source.threads).hasSize(lookups + 3);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = { 4, 16 })
+    void shouldBoundContinuationsForConcurrentUnknownKeys(int requests) throws Exception {
+        Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
+        Scheduler scheduler = new Scheduler() {
+            @Override
+            public Disposable schedule(Runnable task) {
+                tasks.add(task);
+                return Disposables.single();
+            }
+
+            @Override
+            public Worker createWorker() {
+                throw new UnsupportedOperationException();
+            }
+        };
+        AtomicInteger fetches = new AtomicInteger();
+        ResourceRetriever retriever = url -> {
+            fetches.incrementAndGet();
+            return new Resource(new JWKSet(key).toString(false), "application/json");
+        };
+        JWKSource<SecurityContext> jwkSource = JWKSourceBuilder.<SecurityContext>create(URI.create(JWKS_URL).toURL(), retriever)
+                .cache(3_600_000, 15_000).rateLimited(10_000, null).retrying(false).outageTolerant(false).refreshAheadCache(false).build();
+        try {
+            ReactiveJwtMonoConverter converter = new ReactiveJwtMonoConverter(processor(), new JWSVerificationKeySelector<>(JWSAlgorithm.HS256, jwkSource), scheduler);
+            AtomicInteger continuations = new AtomicInteger();
+            String hook = "concurrent-unknown-key-continuations";
+            // Count reactive work, not just network fetches: rate limiting already bounds the latter.
+            Hooks.onEachOperator(hook, publisher -> {
+                if (Scannable.from(publisher).stepName().equals("flatMap")) {
+                    continuations.incrementAndGet();
+                }
+                return publisher;
+            });
+            try {
+                List<CompletableFuture<JWTClaimsSet>> results = new ArrayList<>();
+                for (int i = 0; i < requests; i++) {
+                    OctetSequenceKey missing = new OctetSequenceKey.Builder(secret(i + 1)).keyID("absent-" + i).build();
+                    results.add(converter.convert(SignedJWT.parse(token(missing))).toFuture());
+                }
+                Runnable task;
+                int scheduled = 0;
+                while ((task = tasks.poll()) != null) {
+                    assertThat(++scheduled).isLessThanOrEqualTo(requests);
+                    task.run();
+                }
+                for (CompletableFuture<JWTClaimsSet> result : results) {
+                    assertThatThrownBy(() -> result.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(JwtException.class);
+                }
+                assertThat(fetches.get()).isEqualTo(2);
+                assertThat(continuations.get()).isLessThanOrEqualTo(4 * requests);
+            } finally {
+                Hooks.resetOnEachOperator(hook);
+            }
+        } finally {
+            if (jwkSource instanceof AutoCloseable closeable) {
+                closeable.close();
+            }
+        }
+    }
+
     @Test
     void shouldLookUpKeysAgainInBackgroundAndAfterExpiry() throws Exception {
         TimedConverter converter = new TimedConverter(processor(), selector(), jwtScheduler);
         JwtReactiveAuthenticationManager manager = manager(converter);
         authenticate(manager, token(key)).block(Duration.ofSeconds(10));
+        awaitFinishedLookups(1);
         assertThat(source.threads).hasSize(1);
 
         // keys are still valid, so verify on the calling thread and look up the keys in the background
