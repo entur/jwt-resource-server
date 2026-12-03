@@ -410,6 +410,49 @@ class ReactiveJwtMonoConverterTest {
     }
 
     @Test
+    void shouldShareNextQueuedLookupWhileCompletedLookupPublishesResults() throws Exception {
+        QueuedScheduler scheduler = new QueuedScheduler();
+        JWKSource<SecurityContext> wrapper = (selector, context) -> source.get(selector, context);
+        TimedConverter converter = new TimedConverter(processor(), new JWSVerificationKeySelector<>(JWSAlgorithm.HS256, wrapper), scheduler);
+        SignedJWT knownToken = SignedJWT.parse(token(key));
+        CompletableFuture<JWTClaimsSet> first = converter.convert(knownToken).toFuture();
+        List<CompletableFuture<JWTClaimsSet>> pending = new ArrayList<>();
+        for (int i = 0; i < 256; i++) {
+            OctetSequenceKey missing = new OctetSequenceKey.Builder(secret(i + 1)).keyID("absent-" + i).build();
+            pending.add(converter.convert(SignedJWT.parse(token(missing))).toFuture());
+        }
+        CompletableFuture<JWTClaimsSet> last = converter.convert(knownToken).toFuture();
+        AtomicReference<CompletableFuture<JWTClaimsSet>> arriving = new AtomicReference<>();
+        AtomicInteger publications = new AtomicInteger();
+        Thread lookupThread = Thread.currentThread();
+        String hook = "share-next-lookup-during-publication";
+        Schedulers.onScheduleHook(hook, task -> {
+            // The final shared waiter publishes after all dedicated follow-ups have been queued.
+            if (Thread.currentThread() == lookupThread && publications.incrementAndGet() == 2) {
+                arriving.set(converter.convert(knownToken).toFuture());
+            }
+            return task;
+        });
+        try {
+            scheduler.runNext();
+            assertThat(first.get(10, TimeUnit.SECONDS).getSubject()).isEqualTo("test-subject");
+            assertThat(last.get(10, TimeUnit.SECONDS).getSubject()).isEqualTo("test-subject");
+            assertThat(arriving.get()).isNotNull();
+
+            scheduler.runNext();
+
+            assertThat(arriving.get().get(10, TimeUnit.SECONDS).getSubject()).isEqualTo("test-subject");
+        } finally {
+            Schedulers.resetOnScheduleHook(hook);
+            pending.forEach(result -> result.cancel(false));
+            if (arriving.get() != null) {
+                arriving.get().cancel(false);
+            }
+            scheduler.runAll();
+        }
+    }
+
+    @Test
     void shouldSkipLookupCancelledBeforeItStarts() throws Exception {
         QueuedScheduler scheduler = new QueuedScheduler();
         ReactiveJwtMonoConverter converter = new ReactiveJwtMonoConverter(processor(), selector(), scheduler);
@@ -423,6 +466,52 @@ class ReactiveJwtMonoConverterTest {
         scheduler.runAll();
         assertThat(next.get(10, TimeUnit.SECONDS).getSubject()).isEqualTo("test-subject");
         assertThat(source.threads).hasSize(1);
+    }
+
+    @Test
+    void shouldNotReviveCancelledLookupForUnrelatedRequest() throws Exception {
+        QueuedScheduler scheduler = new QueuedScheduler();
+        ReactiveJwtMonoConverter converter = new ReactiveJwtMonoConverter(processor(), selector(), scheduler);
+        CompletableFuture<JWTClaimsSet> cancelled = converter.convert(SignedJWT.parse(token(otherKey))).toFuture();
+
+        assertThat(cancelled.cancel(false)).isTrue();
+        CompletableFuture<JWTClaimsSet> next = converter.convert(SignedJWT.parse(token(key))).toFuture();
+        scheduler.runAll();
+
+        assertThat(next.get(10, TimeUnit.SECONDS).getSubject()).isEqualTo("test-subject");
+        assertThat(source.threads).hasSize(1);
+    }
+
+    @Test
+    void shouldNotShareInterimKeysAfterRefreshFailure() throws Exception {
+        QueuedScheduler scheduler = new QueuedScheduler();
+        JWKSource<SecurityContext> wrapper = (selector, context) -> source.get(selector, context);
+        TimedConverter converter = new TimedConverter(processor(), new JWSVerificationKeySelector<>(JWSAlgorithm.HS256, wrapper), scheduler);
+        source.refreshFailure = new KeySourceException("Unavailable");
+        CompletableFuture<JWTClaimsSet> failed = converter.convert(SignedJWT.parse(token(otherKey))).toFuture();
+        SignedJWT removedToken = SignedJWT.parse(token(key));
+        AtomicReference<CompletableFuture<JWTClaimsSet>> arriving = new AtomicReference<>();
+        AtomicInteger publications = new AtomicInteger();
+        Thread lookupThread = Thread.currentThread();
+        String hook = "do-not-share-keys-after-refresh-failure";
+        Schedulers.onScheduleHook(hook, task -> {
+            // Reenter during error delivery, before the completed lookup leaves the runner.
+            if (Thread.currentThread() == lookupThread && publications.incrementAndGet() == 1) {
+                source.keys = new JWKSet(thirdKey);
+                source.refreshFailure = null;
+                arriving.set(converter.convert(removedToken).toFuture());
+            }
+            return task;
+        });
+        try {
+            scheduler.runAll();
+
+            assertThatThrownBy(() -> failed.get(10, TimeUnit.SECONDS)).hasRootCauseMessage("Unavailable");
+            assertThat(arriving.get()).isNotNull();
+            assertThatThrownBy(() -> arriving.get().get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(BadJwtException.class);
+        } finally {
+            Schedulers.resetOnScheduleHook(hook);
+        }
     }
 
     @ParameterizedTest

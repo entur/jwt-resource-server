@@ -192,7 +192,7 @@ public class ReactiveJwtMonoConverter implements Converter<JWT, Mono<JWTClaimsSe
             return false;
         }
         synchronized (lock) {
-            return lookup == keys.refresh;
+            return lookup == keys.refresh && !keys.refresh.complete;
         }
     }
 
@@ -207,9 +207,14 @@ public class ReactiveJwtMonoConverter implements Converter<JWT, Mono<JWTClaimsSe
             boolean schedule = false;
             synchronized (lock) {
                 LookupKey key = new LookupKey(header);
-                request = lookup != null && !lookup.complete && lookup.key.equals(key) ? lookup : pendingLookups.get(key);
-                if (request == null && shared && lookup != null && !lookup.complete) {
-                    request = lookup;
+                boolean canJoinCurrent = lookup != null && !lookup.complete && (lookup.header == null || lookup.waiters > 0);
+                request = canJoinCurrent && lookup.key.equals(key) ? lookup : pendingLookups.get(key);
+                if (request == null && shared) {
+                    if (canJoinCurrent) {
+                        request = lookup;
+                    } else if (!pendingLookups.isEmpty()) {
+                        request = pendingLookups.firstEntry().getValue();
+                    }
                 }
                 if (request == null) {
                     if (lookup != null && pendingLookups.size() >= MAX_PENDING_LOOKUPS) {
