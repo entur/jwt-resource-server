@@ -38,6 +38,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
@@ -203,6 +204,40 @@ class ReactiveJwtMonoConverterTest {
         }
     }
 
+    private static class QueuedScheduler implements Scheduler {
+
+        private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
+        private boolean reject;
+
+        @Override
+        public Disposable schedule(Runnable task) {
+            if (reject) {
+                throw new RejectedExecutionException("Rejected");
+            }
+            tasks.add(task);
+            return Disposables.single();
+        }
+
+        @Override
+        public Worker createWorker() {
+            throw new UnsupportedOperationException();
+        }
+
+        void runNext() {
+            Runnable task = tasks.poll();
+            assertThat(task).isNotNull();
+            task.run();
+        }
+
+        void runAll() {
+            int count = 0;
+            while (!tasks.isEmpty()) {
+                assertThat(++count).isLessThanOrEqualTo(1024);
+                runNext();
+            }
+        }
+    }
+
     private static class TimedConverter extends ReactiveJwtMonoConverter {
 
         private long nanos;
@@ -307,19 +342,7 @@ class ReactiveJwtMonoConverterTest {
     @ParameterizedTest
     @ValueSource(ints = { 4, 16 })
     void shouldBoundContinuationsForConcurrentUnknownKeys(int requests) throws Exception {
-        Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
-        Scheduler scheduler = new Scheduler() {
-            @Override
-            public Disposable schedule(Runnable task) {
-                tasks.add(task);
-                return Disposables.single();
-            }
-
-            @Override
-            public Worker createWorker() {
-                throw new UnsupportedOperationException();
-            }
-        };
+        QueuedScheduler scheduler = new QueuedScheduler();
         AtomicInteger fetches = new AtomicInteger();
         ResourceRetriever retriever = url -> {
             fetches.incrementAndGet();
@@ -346,7 +369,7 @@ class ReactiveJwtMonoConverterTest {
                 }
                 Runnable task;
                 int scheduled = 0;
-                while ((task = tasks.poll()) != null) {
+                while ((task = scheduler.tasks.poll()) != null) {
                     assertThat(++scheduled).isLessThanOrEqualTo(requests);
                     task.run();
                 }
@@ -363,6 +386,162 @@ class ReactiveJwtMonoConverterTest {
                 closeable.close();
             }
         }
+    }
+
+    @Test
+    void shouldBoundPendingUnknownKeyLookups() throws Exception {
+        QueuedScheduler scheduler = new QueuedScheduler();
+        ReactiveJwtMonoConverter converter = new ReactiveJwtMonoConverter(processor(), selector(), scheduler);
+        CompletableFuture<JWTClaimsSet> known = converter.convert(SignedJWT.parse(token(key))).toFuture();
+        List<CompletableFuture<JWTClaimsSet>> unknown = new ArrayList<>();
+        for (int i = 0; i < 257; i++) {
+            OctetSequenceKey missing = new OctetSequenceKey.Builder(secret(i + 1)).keyID("absent-" + i).build();
+            unknown.add(converter.convert(SignedJWT.parse(token(missing))).toFuture());
+        }
+
+        scheduler.runNext();
+
+        assertThat(known.get(10, TimeUnit.SECONDS).getSubject()).isEqualTo("test-subject");
+        assertThatThrownBy(() -> unknown.get(256).get(10, TimeUnit.SECONDS))
+                .hasCauseInstanceOf(JwtException.class).hasRootCauseMessage("Too many pending key lookups");
+        scheduler.runAll();
+        assertThatThrownBy(() -> unknown.get(255).get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(BadJwtException.class);
+        assertThat(converter.convert(SignedJWT.parse(token(key))).block(Duration.ofSeconds(10)).getSubject()).isEqualTo("test-subject");
+    }
+
+    @Test
+    void shouldSkipLookupCancelledBeforeItStarts() throws Exception {
+        QueuedScheduler scheduler = new QueuedScheduler();
+        ReactiveJwtMonoConverter converter = new ReactiveJwtMonoConverter(processor(), selector(), scheduler);
+        CompletableFuture<JWTClaimsSet> cancelled = converter.convert(SignedJWT.parse(token(otherKey))).toFuture();
+
+        assertThat(cancelled.cancel(false)).isTrue();
+        scheduler.runAll();
+
+        assertThat(source.threads).isEmpty();
+        CompletableFuture<JWTClaimsSet> next = converter.convert(SignedJWT.parse(token(key))).toFuture();
+        scheduler.runAll();
+        assertThat(next.get(10, TimeUnit.SECONDS).getSubject()).isEqualTo("test-subject");
+        assertThat(source.threads).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void shouldDiscardQueuedLookupOnlyWhenAllWaitersCancel(boolean cancelAll) throws Exception {
+        ReactiveJwtMonoConverter converter = new ReactiveJwtMonoConverter(processor(), selector(), jwtScheduler);
+        CountDownLatch lookup = new CountDownLatch(1);
+        CountDownLatch refreshing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        source.blocked = lookup;
+        source.refreshing = refreshing;
+        source.refreshBlocked = release;
+        OctetSequenceKey fourthKey = new OctetSequenceKey.Builder(secret(3)).keyID("fourth-key").build();
+        try {
+            CompletableFuture<JWTClaimsSet> known = converter.convert(SignedJWT.parse(token(key))).toFuture();
+            CompletableFuture<JWTClaimsSet> running = converter.convert(SignedJWT.parse(token(otherKey))).toFuture();
+            CompletableFuture<JWTClaimsSet> first = converter.convert(SignedJWT.parse(token(thirdKey))).toFuture();
+            CompletableFuture<JWTClaimsSet> second = converter.convert(SignedJWT.parse(token(thirdKey))).toFuture();
+            CompletableFuture<JWTClaimsSet> last = converter.convert(SignedJWT.parse(token(fourthKey))).toFuture();
+            lookup.countDown();
+            assertThat(refreshing.await(10, TimeUnit.SECONDS)).isTrue();
+
+            assertThat(first.cancel(false)).isTrue();
+            if (cancelAll) {
+                assertThat(second.cancel(false)).isTrue();
+            }
+            release.countDown();
+
+            assertThat(known.get(10, TimeUnit.SECONDS).getSubject()).isEqualTo("test-subject");
+            assertThatThrownBy(() -> running.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(BadJwtException.class);
+            assertThatThrownBy(() -> last.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(BadJwtException.class);
+            if (!cancelAll) {
+                assertThatThrownBy(() -> second.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(BadJwtException.class);
+            }
+            assertThat(source.threads).hasSize(cancelAll ? 7 : 10);
+            assertThat(source.maxActive.get()).isEqualTo(1);
+        } finally {
+            lookup.countDown();
+            release.countDown();
+        }
+    }
+
+    @Test
+    void shouldShareFollowUpForConcurrentRequestsWithSameUnknownKey() throws Exception {
+        QueuedScheduler scheduler = new QueuedScheduler();
+        AtomicInteger fetches = new AtomicInteger();
+        ResourceRetriever retriever = url -> {
+            fetches.incrementAndGet();
+            return new Resource(new JWKSet(key).toString(false), "application/json");
+        };
+        JWKSource<SecurityContext> jwkSource = JWKSourceBuilder.<SecurityContext>create(URI.create(JWKS_URL).toURL(), retriever)
+                .cache(3_600_000, 15_000).rateLimited(false).retrying(false).outageTolerant(false).refreshAheadCache(false).build();
+        try {
+            ReactiveJwtMonoConverter converter = new ReactiveJwtMonoConverter(processor(), new JWSVerificationKeySelector<>(JWSAlgorithm.HS256, jwkSource), scheduler);
+            List<CompletableFuture<JWTClaimsSet>> results = new ArrayList<>();
+            results.add(converter.convert(SignedJWT.parse(token(otherKey))).toFuture());
+            for (int i = 0; i < 16; i++) {
+                results.add(converter.convert(SignedJWT.parse(token(thirdKey))).toFuture());
+            }
+
+            scheduler.runAll();
+
+            for (CompletableFuture<JWTClaimsSet> result : results) {
+                assertThatThrownBy(() -> result.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(BadJwtException.class);
+            }
+            assertThat(fetches.get()).isEqualTo(3);
+        } finally {
+            if (jwkSource instanceof AutoCloseable closeable) {
+                closeable.close();
+            }
+        }
+    }
+
+    @Test
+    void shouldYieldToAnotherTenantBetweenLookups() throws Exception {
+        QueuedScheduler scheduler = new QueuedScheduler();
+        ReactiveJwtMonoConverter converter = new ReactiveJwtMonoConverter(processor(), selector(), scheduler);
+        RecordingJwkSource otherSource = new RecordingJwkSource(new JWKSet(otherKey));
+        ReactiveJwtMonoConverter otherTenant = new ReactiveJwtMonoConverter(processor(), new JWSVerificationKeySelector<>(JWSAlgorithm.HS256, otherSource), scheduler);
+        List<CompletableFuture<JWTClaimsSet>> unknown = new ArrayList<>();
+        unknown.add(converter.convert(SignedJWT.parse(token(otherKey))).toFuture());
+        for (int i = 0; i < 16; i++) {
+            OctetSequenceKey missing = new OctetSequenceKey.Builder(secret(i + 1)).keyID("absent-" + i).build();
+            unknown.add(converter.convert(SignedJWT.parse(token(missing))).toFuture());
+        }
+        CompletableFuture<JWTClaimsSet> legitimate = otherTenant.convert(SignedJWT.parse(token(otherKey))).toFuture();
+
+        scheduler.runNext();
+        assertThat(source.threads).hasSize(3);
+        scheduler.runNext();
+
+        assertThat(legitimate.get(10, TimeUnit.SECONDS).getSubject()).isEqualTo("test-subject");
+        assertThat(unknown.subList(1, unknown.size())).allMatch(result -> !result.isDone());
+        scheduler.runAll();
+        for (CompletableFuture<JWTClaimsSet> result : unknown) {
+            assertThatThrownBy(() -> result.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(BadJwtException.class);
+        }
+    }
+
+    @Test
+    void shouldFailQueuedLookupsWhenReschedulingIsRejected() throws Exception {
+        QueuedScheduler scheduler = new QueuedScheduler();
+        ReactiveJwtMonoConverter converter = new ReactiveJwtMonoConverter(processor(), selector(), scheduler);
+        CompletableFuture<JWTClaimsSet> known = converter.convert(SignedJWT.parse(token(key))).toFuture();
+        CompletableFuture<JWTClaimsSet> first = converter.convert(SignedJWT.parse(token(otherKey))).toFuture();
+        CompletableFuture<JWTClaimsSet> second = converter.convert(SignedJWT.parse(token(thirdKey))).toFuture();
+
+        scheduler.reject = true;
+        scheduler.runNext();
+
+        assertThat(known.get(10, TimeUnit.SECONDS).getSubject()).isEqualTo("test-subject");
+        assertThatThrownBy(() -> first.get(10, TimeUnit.SECONDS)).hasRootCauseInstanceOf(RejectedExecutionException.class);
+        assertThatThrownBy(() -> second.get(10, TimeUnit.SECONDS)).hasRootCauseInstanceOf(RejectedExecutionException.class);
+
+        scheduler.reject = false;
+        source.refreshed = new JWKSet(List.of(key, otherKey));
+        CompletableFuture<JWTClaimsSet> recovered = converter.convert(SignedJWT.parse(token(otherKey))).toFuture();
+        scheduler.runAll();
+        assertThat(recovered.get(10, TimeUnit.SECONDS).getSubject()).isEqualTo("test-subject");
     }
 
     @Test
