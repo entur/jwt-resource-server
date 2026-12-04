@@ -34,9 +34,7 @@ import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 import java.security.Key;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -51,13 +49,17 @@ import java.util.concurrent.TimeUnit;
  * The keys of a lookup are used for at most 10 seconds, and never for longer than the time-to-live of the JWK source cache
  * (so a removed key might be accepted for up to 10 seconds longer than the JWK source cache alone would). If the JWK source does not cache
  * (i.e. it fetches the keys on every call), or is not known to cache (i.e. it is not built by the JWK source builder of Nimbus), the keys are
- * not reused, so that only concurrent requests share a lookup (for all keys, if the JWK source does not cache, as the result is then conclusive
- * for every request which waits for it), and a refresh for an unknown key adds the refreshed keys to the keys at hand instead of reading all keys
- * once more. The keys at hand are shared with requests while the refresh is in progress, for at most 10 seconds. Other requests wait for the
- * refresh, and then look up the keys again, as the keys at hand might include keys which the refresh removed.
+ * not reused, so that only concurrent requests share a lookup. Requests for unknown keys share one refresh, regardless of their key ID.
+ * After refreshing, the complete key set is read and replaces the previous keys. Every waiter uses that snapshot, without another refresh
+ * if its key is still absent. Reading the complete set can require another fetch for a custom source without a cache.
+ * The keys at hand remain available to requests for known keys while the refresh is in progress, for at most 10 seconds.
  * <br><br>
  * The JWK source is read with a selector for all keys, and the keys for a token are then selected from the result. A JWK source which
  * restricts the keys by the criteria of the selector is therefore not supported.
+ * <br><br>
+ * At most one shared follow-up may wait behind the current lookup, rather than one lookup per key ID.
+ * Work which has not started is discarded when its last waiter cancels. Each lookup runs in a separate scheduler task so that other
+ * tenants can make progress.
  */
 
 public class ReactiveJwtMonoConverter implements Converter<JWT, Mono<JWTClaimsSet>> {
@@ -80,7 +82,8 @@ public class ReactiveJwtMonoConverter implements Converter<JWT, Mono<JWTClaimsSe
 
     private final Object lock = new Object();
     // the lookup in progress, if any
-    private Sinks.One<Keys> lookup;
+    private Lookup lookup;
+    private Lookup pendingLookup;
     // the keys of the latest successful lookup
     private volatile Keys keys;
 
@@ -149,7 +152,7 @@ public class ReactiveJwtMonoConverter implements Converter<JWT, Mono<JWTClaimsSe
             if (current != null && current.contains(jwsHeader) && (current.isValid(time) || current.isShared(time))) {
                 if (current.isRefreshable(time)) {
                     // in the background
-                    lookup(null);
+                    refreshKeys();
                 }
                 return Mono.fromCallable(() -> createClaimsSet(source, current));
             }
@@ -161,54 +164,152 @@ public class ReactiveJwtMonoConverter implements Converter<JWT, Mono<JWTClaimsSe
         });
     }
 
-    // a lookup in progress might be for another token, which does not look up unknown keys of this token.
-    // So repeat until the keys contain the key, or are the result of a lookup for this token
     private Mono<Keys> keysFor(JWSHeader header) {
         return lookup(header).flatMap(k -> keysFor(header, k));
     }
 
     private Mono<Keys> keysFor(JWSHeader header, Keys keys) {
-        // a JWK source which does not cache is read on every call, so the result is conclusive for all requests which waited for it
-        // keys which were merged include keys at hand which the refresh might have removed, so only the token which was looked up accepts them
-        if ((keys.contains(header) && !keys.merged) || keys.isLookupFor(header) || !refreshUnknownKeys) {
+        if (keys.conclusive || keys.contains(header)) {
             return Mono.just(keys);
         }
-        // wait for the refresh of the lookup (which might already have finished) rather than start a new lookup
-        return keys.refresh != null ? keys.refresh.asMono().flatMap(k -> keysFor(header, k)) : keysFor(header);
+        // All misses from this snapshot share the same refresh, including waiters notified after it completes.
+        return lookup(header, keys).flatMap(k -> keysFor(header, k));
     }
 
     private boolean isRefreshing(Keys keys) {
-        if (keys.refresh == null) {
-            return false;
-        }
         synchronized (lock) {
-            return lookup == keys.refresh;
+            return keys.refresh != null && lookup == keys.refresh && !keys.refresh.complete && !keys.refresh.cancelled;
         }
     }
 
     private Mono<Keys> lookup(JWSHeader header) {
-        Sinks.One<Keys> sink;
-        synchronized (lock) {
-            if (lookup != null) {
-                return lookup.asMono();
-            }
-            sink = Sinks.one();
-            lookup = sink;
-        }
-        try {
-            scheduler.schedule(() -> lookup(header, sink));
-        } catch (RejectedExecutionException e) {
-            // also for requests which are already waiting for this lookup
-            complete(sink);
-            sink.tryEmitError(new JwtException("Unable to look up keys", e));
-        }
-        return sink.asMono();
+        return lookup(header, null);
     }
 
-    private void lookup(JWSHeader header, Sinks.One<Keys> sink) {
+    private Mono<Keys> lookup(JWSHeader header, Keys previous) {
+        return Mono.defer(() -> {
+            Lookup request;
+            Mono<Keys> result;
+            boolean schedule = false;
+            synchronized (lock) {
+                request = previous != null ? previous.refresh : null;
+                if (request == null || request.cancelled) {
+                    boolean canJoinCurrent = lookup != null && !lookup.complete && !lookup.cancelled
+                            && (previous == null || lookup.refresh);
+                    request = canJoinCurrent ? lookup : pendingLookup;
+                    if (request == null) {
+                        request = new Lookup(header, previous != null);
+                        if (lookup == null) {
+                            lookup = request;
+                            schedule = true;
+                        } else {
+                            pendingLookup = request;
+                        }
+                    } else if (previous != null && !request.refresh) {
+                        request.header = header;
+                        request.refresh = true;
+                    }
+                    if (previous != null) {
+                        previous.refresh = request;
+                    }
+                }
+                // Register before scheduling, as a scheduler may execute the task synchronously.
+                result = awaitLookup(request);
+            }
+            if (schedule) {
+                scheduleLookup(request);
+            }
+            return result;
+        });
+    }
+
+    private Mono<Keys> awaitLookup(Lookup request) {
+        synchronized (lock) {
+            request.waiters++;
+            return request.sink.asMono().doFinally(signal -> {
+                synchronized (lock) {
+                    if (--request.waiters == 0 && !request.started && !request.complete && request.header != null) {
+                        request.cancelled = true;
+                        if (pendingLookup == request) {
+                            pendingLookup = null;
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    private void refreshKeys() {
+        Lookup request;
+        synchronized (lock) {
+            if (lookup != null) {
+                return;
+            }
+            request = new Lookup(null, false);
+            lookup = request;
+        }
+        scheduleLookup(request);
+    }
+
+    private void scheduleLookup(Lookup request) {
+        try {
+            scheduler.schedule(() -> runLookup(request));
+        } catch (RejectedExecutionException e) {
+            failLookups(request, new JwtException("Unable to look up keys", e));
+        }
+    }
+
+    private void runLookup(Lookup request) {
+        boolean needed;
+        synchronized (lock) {
+            needed = !request.cancelled && (request.header == null || request.waiters > 0);
+            request.started = needed;
+            if (!needed) {
+                request.complete = true;
+                request.cancelled = true;
+            }
+        }
+        if (needed) {
+            try {
+                lookup(request);
+            } catch (Error e) {
+                failLookups(request, new JwtException("Failed to validate the token", e));
+                throw e;
+            }
+        }
+        Lookup next;
+        synchronized (lock) {
+            lookup = next = pendingLookup;
+            pendingLookup = null;
+        }
+        if (next != null) {
+            scheduleLookup(next);
+        }
+    }
+
+    private void failLookups(Lookup current, JwtException failure) {
+        Lookup pending;
+        synchronized (lock) {
+            pending = pendingLookup;
+            pendingLookup = null;
+            current.complete = true;
+            if (pending != null) {
+                pending.complete = true;
+            }
+            lookup = null;
+        }
+        current.sink.tryEmitError(failure);
+        if (pending != null) {
+            pending.sink.tryEmitError(failure);
+        }
+    }
+
+    private void lookup(Lookup request) {
+        JWSHeader header = request.header;
+        Sinks.One<Keys> sink = request.sink;
         // the sink of the current phase of the lookup, as the lookup is completed for waiting requests in two phases if a refresh is needed
         Sinks.One<Keys> current = sink;
-        boolean merged = false;
+        boolean conclusive = request.refresh || !refreshUnknownKeys;
         try {
             JWKSource<SecurityContext> jwkSource = selector.getJWKSource();
 
@@ -218,46 +319,45 @@ public class ReactiveJwtMonoConverter implements Converter<JWT, Mono<JWTClaimsSe
             JWKMatcher matcher = header != null && refreshUnknownKeys ? JWKMatcher.forJWSHeader(header) : null;
             if (matcher != null && all.stream().noneMatch(matcher::matches)) {
                 // the keys at hand are enough for requests which do not need the unknown key (also those already waiting), so release
-                // them right away. Requests for the unknown key look up again, which waits for the refresh in progress
+                // them right away. All missing keys wait for the same full-set refresh.
                 current = Sinks.one();
-                Keys known = new Keys(new JWKSet(all), time, null, current, false);
+                conclusive = true;
+                Keys known = new Keys(new JWKSet(all), time, false, request);
                 this.keys = known;
                 synchronized (lock) {
-                    lookup = current;
+                    request.refresh = true;
+                    request.sink = current;
                 }
                 sink.tryEmitValue(known);
+                boolean refreshSucceeded;
                 try {
                     // unknown key, so that the JWK source refreshes its keys
-                    List<JWK> refreshed = jwkSource.get(new JWKSelector(matcher), null);
-                    // keys which are reused replace the keys at hand, as a key might have been removed. Keys which are not reused are
-                    // only for the requests of this lookup, so add the refreshed keys instead of reading all keys once more
-                    if (keysTimeToLive > 0) {
-                        all = jwkSource.get(ALL_KEYS, null);
-                    } else {
-                        all = merge(all, refreshed);
-                        merged = true;
-                    }
+                    jwkSource.get(new JWKSelector(matcher), null);
+                    refreshSucceeded = true;
                 } catch (RateLimitReachedException e) {
-                    // use the keys at hand; any other failure is not hidden as an invalid token
+                    // Use the keys at hand only when the refresh itself is rate-limited.
+                    refreshSucceeded = false;
+                }
+                if (refreshSucceeded) {
+                    // Share the complete refreshed set; a failure to read it must propagate.
+                    all = jwkSource.get(ALL_KEYS, null);
                 }
             }
-            Keys result = new Keys(new JWKSet(all), time, header, null, merged);
+            Keys result = new Keys(new JWKSet(all), time, conclusive, null);
             this.keys = result;
-            complete(current);
+            complete(request);
             current.tryEmitValue(result);
         } catch (Throwable e) {
             // always complete the lookup, so that later requests do not wait for a lookup which never finishes
-            complete(current);
+            complete(request);
             current.tryEmitError(e instanceof RuntimeException r ? r : new JwtException("Failed to validate the token", e));
             Exceptions.throwIfJvmFatal(e);
         }
     }
 
-    private void complete(Sinks.One<Keys> sink) {
+    private void complete(Lookup request) {
         synchronized (lock) {
-            if (lookup == sink) {
-                lookup = null;
-            }
+            request.complete = true;
         }
     }
 
@@ -293,19 +393,25 @@ public class ReactiveJwtMonoConverter implements Converter<JWT, Mono<JWTClaimsSe
         return System.nanoTime();
     }
 
-    private static List<JWK> merge(List<JWK> keys, List<JWK> refreshed) {
-        List<JWK> merged = new ArrayList<>(keys);
-        for (JWK key : refreshed) {
-            if (!merged.contains(key)) {
-                merged.add(key);
-            }
-        }
-        return merged;
-    }
-
     private static boolean contains(List<JWK> keys, JWSHeader header) {
         JWKMatcher matcher = JWKMatcher.forJWSHeader(header);
         return matcher != null && keys.stream().anyMatch(matcher::matches);
+    }
+
+    private final class Lookup {
+
+        private JWSHeader header;
+        private Sinks.One<Keys> sink = Sinks.one();
+        private int waiters;
+        private boolean refresh;
+        private boolean started;
+        private boolean complete;
+        private boolean cancelled;
+
+        private Lookup(JWSHeader header, boolean refresh) {
+            this.header = header;
+            this.refresh = refresh;
+        }
     }
 
     // the keys of a lookup, passed as security context to the JWT processor
@@ -313,19 +419,15 @@ public class ReactiveJwtMonoConverter implements Converter<JWT, Mono<JWTClaimsSe
 
         private final ImmutableJWKSet<SecurityContext> jwkSet;
         private final long time;
-        // the token which the keys were looked up for, if any
-        private final JWSHeader header;
-        // the keys after the refresh, if the keys are those at hand while the JWK source refreshes for an unknown key
-        private final Sinks.One<Keys> refresh;
-        // if the keys at hand were merged with those of the refresh, as the keys are not reused (so that removed keys are not known)
-        private final boolean merged;
+        private final boolean conclusive;
+        // Guarded by lock; all misses from this snapshot share this refresh.
+        private Lookup refresh;
 
-        private Keys(JWKSet jwkSet, long time, JWSHeader header, Sinks.One<Keys> refresh, boolean merged) {
+        private Keys(JWKSet jwkSet, long time, boolean conclusive, Lookup refresh) {
             this.jwkSet = new ImmutableJWKSet<>(jwkSet);
             this.time = time;
-            this.header = header;
+            this.conclusive = conclusive;
             this.refresh = refresh;
-            this.merged = merged;
         }
 
         private boolean isValid(long time) {
@@ -344,10 +446,6 @@ public class ReactiveJwtMonoConverter implements Converter<JWT, Mono<JWTClaimsSe
 
         private boolean contains(JWSHeader header) {
             return ReactiveJwtMonoConverter.contains(jwkSet.getJWKSet().getKeys(), header);
-        }
-
-        private boolean isLookupFor(JWSHeader header) {
-            return this.header != null && this.header.getAlgorithm().equals(header.getAlgorithm()) && Objects.equals(this.header.getKeyID(), header.getKeyID());
         }
 
         private List<Key> select(JWSHeader header) throws KeySourceException {
