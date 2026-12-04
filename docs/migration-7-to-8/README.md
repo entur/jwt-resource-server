@@ -30,9 +30,16 @@ A client application fails at startup if the same client name is used for more t
 These changes do not fail at startup, but change who can call your application:
 
  * `jwt-client-spring` no longer brings in Spring Security. A servlet application which got Spring Boot's default security only through it is now open. See [client-properties.md](client-properties.md#dependencies-spring-security-is-no-longer-included).
- * gRPC now follows `entur.jwt.enabled` and `entur.authorization.enabled` like web and WebFlux. In 7.x, gRPC ignored `entur.authorization.enabled`, and `entur.jwt.enabled=false` switched off its protection:
-   * `entur.jwt.enabled=false`: gRPC methods which are not permit-all were open to anyone; now they are always rejected with `UNAUTHENTICATED`, also with a valid token.
-   * `entur.authorization.enabled=false`: gRPC methods which are not permit-all required a valid token; now they are open to anonymous callers. An application which set this property to open its web endpoints now has open gRPC methods too.
+ * gRPC now follows `entur.jwt.enabled` and `entur.authorization.enabled` like web and WebFlux. In 7.x, gRPC ignored `entur.authorization.enabled`, and `entur.jwt.enabled=false` switched off its protection. See the table below.
  * gRPC permit-all entries with the same service name are now merged. Previously only the methods of the last entry were permit-all; now the methods of all entries are open to anonymous callers.
 
-See [server-properties.md](server-properties.md#access-with-jwt-or-authorization-disabled) for a table of all combinations of the two properties, before and after.
+Access to gRPC methods which are not permit-all:
+
+| `entur.jwt.enabled` | `entur.authorization.enabled` | gRPC 7.x | gRPC 8.0.0 | Web and WebFlux (unchanged) |
+|---|---|---|---|---|
+| `true` | `true` | valid token required | valid token required | valid token required |
+| `false` | `true` | **open to anyone** | **always rejected with `UNAUTHENTICATED`, also with a valid token** | always rejected (web 403, WebFlux 401) |
+| `true` | `false` | **valid token required** | **open to anonymous callers** | open to anonymous callers |
+| `false` | `false` | open to anyone | open to anyone | Spring Boot's default security |
+
+The cells in bold are the changes. An application which set `entur.jwt.enabled=false` and relied on gRPC being open now rejects the calls. An application which set `entur.authorization.enabled=false`, for example to open its web endpoints, now has open gRPC methods. See [server-properties.md](server-properties.md#access-with-jwt-or-authorization-disabled) for what to do.
