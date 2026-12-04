@@ -164,7 +164,7 @@ Two properties control the protection, the same way for the web, WebFlux and gRP
 | `entur.jwt.enabled` | `entur.authorization.enabled` | Endpoints and methods which are not permit-all | Permit-all endpoints and methods |
 |---|---|---|---|
 | `true` | `true` | A valid token is required. | Open. A token which is present must be valid. |
-| `false` | `true` | Always rejected, also with a valid token, as tokens are not read: 403 (web), 401 (WebFlux) or `UNAUTHENTICATED` (gRPC). | Open. Tokens are ignored. |
+| `false` | `true` | Rejected, also with a valid token, as tokens are not read: 403 (web), 401 (WebFlux) or `UNAUTHENTICATED` (gRPC). | Open, so these are the only endpoints and methods which can be called. Tokens are ignored. |
 | `true` | `false` | Open to anonymous callers. A token which is present must be valid. | Same as the other endpoints and methods: the permit-all configuration is not used. |
 | `false` | `false` | The starter is not active. Web and WebFlux: Spring Boot's default security applies, so every request must log in (form login or HTTP Basic). gRPC: open. | Same as the other endpoints and methods. |
 

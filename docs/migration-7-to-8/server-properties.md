@@ -61,13 +61,13 @@ Access to endpoints and gRPC methods which are not permit-all:
 | `entur.jwt.enabled` | `entur.authorization.enabled` | Web and WebFlux (7.x and 8.0.0) | gRPC 7.x | gRPC 8.0.0 |
 |---|---|---|---|---|
 | `true` | `true` | a valid token is required | a valid token is required | a valid token is required |
-| `false` | `true` | always rejected (web 403, WebFlux 401), as tokens are not read | **open to anyone** | always rejected with `UNAUTHENTICATED`, as tokens are not read |
+| `false` | `true` | rejected (web 403, WebFlux 401), also with a valid token, as tokens are not read; only permit-all endpoints can be called | **open to anyone** | rejected with `UNAUTHENTICATED`, also with a valid token, as tokens are not read; only permit-all methods can be called |
 | `true` | `false` | open to anonymous callers; tokens which are present are validated | **a valid token is required** | open to anonymous callers; tokens which are present are validated |
 | `false` | `false` | the starter is not active; Spring Boot's default security applies (every request must log in) | open to anyone | open to anyone |
 
 The cells in bold are the gRPC access changes. Neither fails at startup:
 
- * `entur.jwt.enabled=false`: gRPC methods which are not permit-all can no longer be called, not even with a valid token. If you rely on gRPC being open, also set `entur.authorization.enabled=false`, or add the methods to `entur.authorization.permit-all.grpc`.
+ * `entur.jwt.enabled=false`: gRPC methods which are not permit-all can no longer be called, not even with a valid token; only the permit-all methods remain open. If you rely on gRPC being open, also set `entur.authorization.enabled=false`, or add the methods to `entur.authorization.permit-all.grpc`.
  * `entur.authorization.enabled=false`: all gRPC methods are now open to anonymous callers. If you set the property to open the web endpoints and rely on gRPC still requiring a token, remove the property and add the web endpoints to `entur.authorization.permit-all.matcher` instead, or enforce authorization in the gRPC services with `GrpcAuthorization`.
 
 With both properties `false` the starter registers no protection for web, WebFlux or gRPC, as before. Spring Boot then secures web and WebFlux with its default security, but adds nothing for gRPC, so all gRPC methods are open.

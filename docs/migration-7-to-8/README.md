@@ -33,12 +33,12 @@ These changes do not fail at startup, but change who can call your application:
  * gRPC now follows `entur.jwt.enabled` and `entur.authorization.enabled` like web and WebFlux. In 7.x, gRPC ignored `entur.authorization.enabled`, and `entur.jwt.enabled=false` switched off its protection. See the table below.
  * gRPC permit-all entries with the same service name are now merged. Previously only the methods of the last entry were permit-all; now the methods of all entries are open to anonymous callers.
 
-Access to gRPC methods which are not permit-all:
+Access to gRPC methods which are not permit-all (permit-all methods can be called without a token in every combination):
 
 | `entur.jwt.enabled` | `entur.authorization.enabled` | gRPC 7.x | gRPC 8.0.0 | Web and WebFlux (unchanged) |
 |---|---|---|---|---|
 | `true` | `true` | valid token required | valid token required | valid token required |
-| `false` | `true` | **open to anyone** | **always rejected with `UNAUTHENTICATED`, also with a valid token** | always rejected (web 403, WebFlux 401) |
+| `false` | `true` | **open to anyone** | **rejected with `UNAUTHENTICATED`, also with a valid token, as tokens are not read; only permit-all methods can be called** | rejected (web 403, WebFlux 401), also with a valid token; only permit-all endpoints can be called |
 | `true` | `false` | **valid token required** | **open to anonymous callers** | open to anonymous callers |
 | `false` | `false` | open to anyone | open to anyone | Spring Boot's default security |
 
