@@ -22,7 +22,7 @@ A server application fails at startup until each of these is fixed. See [server-
  * Two enabled tenants have the same issuer.
  * An MDC mapping has no `from` or `to`.
  * gRPC: Spring Boot enables servlet gRPC.
- * WebFlux: the application defines its own `SecurityWebFilterChain` bean.
+ * Web or WebFlux: the application defines its own `SecurityFilterChain` (web) or `SecurityWebFilterChain` (WebFlux) bean.
 
 A client application fails at startup if the same client name is used for more than one client type. See [client-properties.md](client-properties.md#client-names-must-be-unique-across-client-types).
 
@@ -30,8 +30,9 @@ A client application fails at startup if the same client name is used for more t
 These changes do not fail at startup, but change who can call your application:
 
  * `jwt-client-spring` no longer brings in Spring Security. A servlet application which got Spring Boot's default security only through it is now open. See [client-properties.md](client-properties.md#dependencies-spring-security-is-no-longer-included).
- * gRPC with `entur.jwt.enabled=false`: methods which are not permit-all are now rejected with `UNAUTHENTICATED`.
- * gRPC with `entur.authorization.enabled=false`: all methods are now open to anonymous callers.
- * gRPC permit-all entries with the same service name are now merged.
+ * gRPC now follows `entur.jwt.enabled` and `entur.authorization.enabled` like web and WebFlux. In 7.x, gRPC ignored `entur.authorization.enabled`, and `entur.jwt.enabled=false` switched off its protection:
+   * `entur.jwt.enabled=false`: gRPC methods which are not permit-all were open to anyone; now they are always rejected with `UNAUTHENTICATED`, also with a valid token.
+   * `entur.authorization.enabled=false`: gRPC methods which are not permit-all required a valid token; now they are open to anonymous callers. An application which set this property to open its web endpoints now has open gRPC methods too.
+ * gRPC permit-all entries with the same service name are now merged. Previously only the methods of the last entry were permit-all; now the methods of all entries are open to anonymous callers.
 
-See [server-properties.md](server-properties.md#grpc-access-with-jwt-or-authorization-disabled) for the gRPC changes.
+See [server-properties.md](server-properties.md#access-with-jwt-or-authorization-disabled) for a table of all combinations of the two properties, before and after.
