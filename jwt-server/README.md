@@ -155,6 +155,25 @@ entur:
           - /actuator/**
 ```
 
+### Disabling JWT or authorization
+Two properties control the protection, the same way for the web, WebFlux and gRPC modules:
+
+ * `entur.jwt.enabled` (default `true`): whether tokens are read and validated.
+ * `entur.authorization.enabled` (default `true`): whether endpoints and gRPC methods which are not permit-all require a valid token.
+
+| `entur.jwt.enabled` | `entur.authorization.enabled` | Endpoints and methods which are not permit-all | Permit-all endpoints and methods |
+|---|---|---|---|
+| `true` | `true` | A valid token is required. | Open. A token which is present must be valid. |
+| `false` | `true` | Rejected, also with a valid token, as tokens are not read: 403 (web), 401 (WebFlux) or `UNAUTHENTICATED` (gRPC). | Open, so these are the only endpoints and methods which can be called. Tokens are ignored. |
+| `true` | `false` | Open to anonymous callers. A token which is present must be valid. | Same as the other endpoints and methods: the permit-all configuration is not used. |
+| `false` | `false` | The starter is not active. Web and WebFlux: Spring Boot's default security applies, so every request must log in (form login or HTTP Basic). gRPC: open. | Same as the other endpoints and methods. |
+
+Missing or invalid tokens are rejected with 401 (web and WebFlux) or `UNAUTHENTICATED` (gRPC).
+
+ * The properties apply to all modules on the classpath. For example, setting `entur.authorization.enabled=false` to open the web endpoints also opens all gRPC methods. To open some endpoints only, use the permit-all configuration.
+ * With `entur.authorization.enabled=false`, enforce authorization in code where needed, using method security (`@PreAuthorize`) or, for gRPC, `GrpcAuthorization`.
+ * With both properties `false`, the starter registers no security filter chain and no gRPC interceptor. Spring Security secures HTTP by default once it is on the classpath, so Spring Boot's default chain takes over for web and WebFlux. Spring Boot does not add authentication to gRPC by itself, so all gRPC methods are open. An application which disables both properties to use a [custom security filter chain](#custom-security-filter-chain) must secure its gRPC methods itself.
+
 ### Adding fine-grained security to your Controller
 Secure endpoints using [method access-control expressions] by adding the `@PreAuthorize` and `@PostAuthorize` annotations. See the following code example to see a basic implementation.
 
@@ -429,6 +448,8 @@ entur:
 For the servlet starter, startup fails if the application defines its own `SecurityFilterChain` bean while JWT authentication or authorization is enabled, with or without explicit `@EnableWebSecurity`. Such a chain can intercept requests before this starter's protected chain. To use a custom chain, set both `entur.jwt.enabled=false` and `entur.authorization.enabled=false`, or exclude the starter's chain using `@SpringBootApplication(exclude = {JwtWebSecurityChainAutoConfiguration.class})`. The application must then enforce authentication and authorization in its own chain.
 
 For WebFlux, startup fails if the application defines its own `SecurityWebFilterChain` bean, as it would shadow the chain of this starter. To use a custom chain, set `entur.jwt.enabled=false` and `entur.authorization.enabled=false`, or exclude the starter's chain using `@SpringBootApplication(exclude = {JwtWebFluxSecurityAutoConfiguration.class})`.
+
+Setting both properties to `false` also disables the protection of the gRPC module, if present; see [Disabling JWT or authorization](#disabling-jwt-or-authorization).
 
 ## WebFlux JWT scheduling
 The WebFlux starter verifies tokens on the request thread, using the keys of a previous JWK lookup. Looking up the keys might block (i.e. while the keys are fetched), so lookups run on a dedicated bounded-elastic `jwtProcessingScheduler` bean, at most one at a time per tenant. Requests waiting for a lookup do not hold a thread, and then continue on Reactor's parallel scheduler. The keys of a lookup are used for up to 10 seconds (less if the JWK cache time to live is shorter, so a removed key might be accepted for up to 10 seconds longer than the JWK cache alone would), and looked up again in the background after half of that; a token with an unknown key is looked up right away, without making requests for known keys wait for the refresh. If the JWK cache is disabled, or the JWK source is not known to cache (i.e. it is wrapped, or not built by the starter), the keys are not reused, so concurrent requests share a lookup (requests for known keys use the keys at hand while a refresh for an unknown key is in progress, for up to 10 seconds, then they wait for it; if the JWK cache is disabled, the result is conclusive for all waiting requests, also those for other unknown keys) but later requests look up the keys again. This keeps slow JWK endpoints off both request threads and Reactor's shared bounded-elastic pool, and the scheduler holds at most one task per tenant.

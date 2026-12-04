@@ -5,14 +5,19 @@ Applies to `jwt-spring-web`, `jwt-spring-webflux` and `jwt-spring-grpc-native` w
 ## Your own `JwtDecoder` beans
 The [`JwtDecoder` startup check](server-properties.md#jwtdecoder-beans-fail-startup) also fails for `JwtDecoder` and `ReactiveJwtDecoder` beans which the application defines, including mocked decoder beans in tests. Preferably remove the bean. To customize decoding in web and gRPC, provide a `ClosableJwtDecoders` bean.
 
-## WebFlux: custom `SecurityWebFilterChain` beans fail startup
-Startup fails with `IllegalStateException` ("Authorization does not work with custom spring filter chain [...]") if the application defines its own `SecurityWebFilterChain` bean. Previously such a bean silently replaced the chain of this starter, so its JWT authentication and authorization rules did not apply. Either:
+## Custom security filter chain beans fail startup
+Startup fails with `IllegalStateException` if the application defines its own security filter chain bean while JWT or authorization is enabled:
+
+ * Web: a `SecurityFilterChain` bean ("... does not work with preexisting spring filter chain [...]"), with or without `@EnableWebSecurity`. In 7.x the check looked for a bean by name and usually missed such chains, so the application started with both chains, and its own chain could handle requests before the chain of this starter.
+ * WebFlux: a `SecurityWebFilterChain` bean ("... does not work with custom spring filter chain [...]"). Previously such a bean silently replaced the chain of this starter, so its JWT authentication and authorization rules did not apply.
+
+Either:
 
  * remove the bean,
- * set `entur.jwt.enabled=false` and `entur.authorization.enabled=false` to use your own chain, or
- * exclude the starter's chain with `@SpringBootApplication(exclude = {JwtWebFluxSecurityAutoConfiguration.class})`.
+ * set `entur.jwt.enabled=false` and `entur.authorization.enabled=false` to use your own chain (this also switches off the protection of the gRPC module, if present; see [the table](server-properties.md#access-with-jwt-or-authorization-disabled)), or
+ * exclude the starter's chain with `@SpringBootApplication(exclude = {JwtWebSecurityChainAutoConfiguration.class})` (web) or `@SpringBootApplication(exclude = {JwtWebFluxSecurityAutoConfiguration.class})` (WebFlux).
 
-See the [server README](../../jwt-server/README.md#custom-security-filter-chain). The web (servlet) module is unchanged.
+See the [server README](../../jwt-server/README.md#custom-security-filter-chain).
 
 ## Audiences and your own validators
  * `entur.jwt.claims.audiences` is required, unless you provide your own `EnturJwtValidators` bean, which must then validate the audience.

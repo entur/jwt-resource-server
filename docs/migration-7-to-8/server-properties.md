@@ -16,7 +16,7 @@ entur:
 ```
 
  * Use the value your authorization server puts in the `aud` claim (Auth0: the API identifier; Keycloak: the client id or audience mapper value). Tokens without a matching `aud` are rejected with 401, so check that your clients request tokens for this audience.
- * Not required with `entur.jwt.enabled=false`. For gRPC, this no longer opens all methods; see [gRPC: access with JWT or authorization disabled](#grpc-access-with-jwt-or-authorization-disabled).
+ * Not required with `entur.jwt.enabled=false`. For gRPC, this no longer opens all methods; see [Access with JWT or authorization disabled](#access-with-jwt-or-authorization-disabled).
 
 ### `JwtDecoder` beans fail startup
 `entur.jwt.decode.fail-on-jwt-decoder-bean` now defaults to `true`. Startup fails if there is a `JwtDecoder` (or, for WebFlux, `ReactiveJwtDecoder`) bean, as such a bean is ignored by this library. Spring Boot creates one from `spring.security.oauth2.resourceserver.jwt.*`, so remove those properties.
@@ -53,19 +53,26 @@ entur:
 
 Roles from other clients must be granted on the configured client in Keycloak.
 
-### gRPC: access with JWT or authorization disabled
-gRPC now treats `entur.jwt.enabled` and `entur.authorization.enabled` like the web and WebFlux modules do. Both properties used to be ignored by gRPC in ways which changed access:
+### Access with JWT or authorization disabled
+gRPC now treats `entur.jwt.enabled` and `entur.authorization.enabled` like the web and WebFlux modules do; these did not change. In 7.x, gRPC ignored `entur.authorization.enabled`, and `entur.jwt.enabled=false` switched off its protection altogether.
 
-| Properties | 7.x | 8.0.0 |
-|---|---|---|
-| `entur.jwt.enabled=false` | all methods open | only permit-all methods are open; other calls are rejected with `UNAUTHENTICATED` |
-| `entur.authorization.enabled=false` | a valid token required for every method | all methods are open to anonymous callers; tokens which are present are still validated |
-| both `false` | all methods open | all methods open |
+Access to endpoints and gRPC methods which are not permit-all:
 
- * If you set `entur.jwt.enabled=false` and rely on gRPC being open, also set `entur.authorization.enabled=false`, or add the methods to `entur.authorization.permit-all.grpc`.
- * If you set `entur.authorization.enabled=false` (for example to open the web endpoints) and rely on gRPC still requiring a token, remove the property, or enforce authorization in the services with `GrpcAuthorization`. The property applies to the web and WebFlux modules too.
+| `entur.jwt.enabled` | `entur.authorization.enabled` | Web and WebFlux (7.x and 8.0.0) | gRPC 7.x | gRPC 8.0.0 |
+|---|---|---|---|---|
+| `true` | `true` | a valid token is required | a valid token is required | a valid token is required |
+| `false` | `true` | rejected (web 403, WebFlux 401), also with a valid token, as tokens are not read; only permit-all endpoints can be called | **open to anyone** | rejected with `UNAUTHENTICATED`, also with a valid token, as tokens are not read; only permit-all methods can be called |
+| `true` | `false` | open to anonymous callers; tokens which are present are validated | **a valid token is required** | open to anonymous callers; tokens which are present are validated |
+| `false` | `false` | the starter is not active; Spring Boot's default security applies (every request must log in) | open to anyone | open to anyone |
 
-See the [gRPC README](../../jwt-server/spring/jwt-spring-grpc-native/README.md#disabling-authorization).
+The cells in bold are the gRPC access changes. Neither fails at startup:
+
+ * `entur.jwt.enabled=false`: gRPC methods which are not permit-all can no longer be called, not even with a valid token; only the permit-all methods remain open. If you rely on gRPC being open, also set `entur.authorization.enabled=false`, or add the methods to `entur.authorization.permit-all.grpc`.
+ * `entur.authorization.enabled=false`: all gRPC methods are now open to anonymous callers. If you set the property to open the web endpoints and rely on gRPC still requiring a token, remove the property and add the web endpoints to `entur.authorization.permit-all.matcher` instead, or enforce authorization in the gRPC services with `GrpcAuthorization`.
+
+With both properties `false` the starter registers no protection for web, WebFlux or gRPC, as before. Spring Boot then secures web and WebFlux with its default security, but adds nothing for gRPC, so all gRPC methods are open.
+
+See the [server README](../../jwt-server/README.md#disabling-jwt-or-authorization) for the full table, including permit-all endpoints and methods.
 
 ### gRPC permit-all entries with the same service name are merged
 Previously, the last `entur.authorization.permit-all.grpc.services` entry for a service replaced the methods of earlier entries with the same name. Now the methods of all such entries are permit-all. If you have more than one entry for a service, check that all of the listed methods should be open to anonymous callers.
@@ -97,6 +104,6 @@ If any of these were set but silently ignored before, access rules and timing no
  1. Add `entur.jwt.claims.audiences`, and the Keycloak `client-id` if you use Keycloak roles.
  2. Remove `spring.security.oauth2.resourceserver.jwt.*`.
  3. Fix duplicate tenant issuers and incomplete MDC mappings.
- 4. gRPC: disable servlet gRPC if it is on the classpath. Review `entur.jwt.enabled`, `entur.authorization.*` and permit-all entries with the same service name.
+ 4. gRPC: disable servlet gRPC if it is on the classpath. Review `entur.jwt.enabled`, `entur.authorization.*` (see [the table](#access-with-jwt-or-authorization-disabled)) and permit-all entries with the same service name.
  5. If the application also uses `jwt-client-spring`, read [client-properties.md](client-properties.md#dependencies-spring-security-is-no-longer-included).
  6. Deploy to a test environment; check the startup log, 401/403 rates and statuses on permit-all endpoints.
