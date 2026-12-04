@@ -68,7 +68,7 @@
 
 		<jjwt.version>0.13.0</jjwt.version>
 
-		<nimbus-jose-jwt.version>10.10</nimbus-jose-jwt.version>
+		<nimbus-jose-jwt.version>10.11</nimbus-jose-jwt.version>
 
 		<jackson.version>3.3.0</jackson.version>
 
