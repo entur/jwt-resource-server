@@ -89,7 +89,7 @@
 
 		<grpc.version>1.86.0</grpc.version>
 
-		<proto.version>4.36.2</proto.version>
+		<proto.version>4.37.0</proto.version>
 
 		<jreleaser-maven-plugin.version>1.27.0</jreleaser-maven-plugin.version>
 
