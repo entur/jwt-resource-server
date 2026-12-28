@@ -174,6 +174,8 @@ public class DefaultAuthorizationServerEncoderTest {
 
     @Test
     public void testHeadersAreConvertedToJson() {
+        assertThat(getHeader("myHeader", new byte[] { 1, 2 }).get("myHeader").asString()).isEqualTo("AQI=");
+        assertThat(getHeader("myHeader", new MyValue("a")).get("myHeader").get("name").asString()).isEqualTo("a");
         assertThat(getHeader("jku", URI.create("https://localhost/jwks")).get("jku").asString()).isEqualTo("https://localhost/jwks");
         assertThat(getHeader("crit", new String[] { "myHeader" }).get("crit").get(0).asString()).isEqualTo("myHeader");
     }
@@ -191,6 +193,9 @@ public class DefaultAuthorizationServerEncoderTest {
         assertThat(header.get("alg").asString()).isEqualTo("RS256");
         assertThat(header.get("typ").asString()).isEqualTo("JWT");
         assertThat(header.has("kid")).isTrue();
+    }
+
+    public record MyValue(String name) {
     }
 
     private JsonNode getHeader(String name, Object value) {

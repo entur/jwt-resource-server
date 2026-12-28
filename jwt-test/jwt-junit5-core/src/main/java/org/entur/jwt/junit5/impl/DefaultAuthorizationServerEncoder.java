@@ -264,8 +264,8 @@ public class DefaultAuthorizationServerEncoder implements AuthorizationServerEnc
     }
 
     private static JWSHeader toHeader(JWSAlgorithm algorithm, Map<String, Object> headers) {
-        // convert the values to plain JSON types ourselves, so that for example dates are written like in the claims
-        Map<String, Object> header = JSON_MAPPER.convertValue(headers, new TypeReference<LinkedHashMap<String, Object>>() {});
+        // convert the values to plain JSON types ourselves, so that for example dates and byte arrays are written like in the claims
+        Map<String, Object> header = JSON_MAPPER.readValue(JSON_MAPPER.writeValueAsBytes(headers), new TypeReference<LinkedHashMap<String, Object>>() {});
         header.put("alg", algorithm.getName());
 
         // skip null values and blank standard headers, so that tokens without a type or key id can be created
