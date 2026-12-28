@@ -1,6 +1,5 @@
 package org.entur.jwt.spring.rest;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.restassured.http.ContentType;
 import org.entur.jwt.junit5.AuthorizationServer;
 import org.junit.jupiter.api.Test;
@@ -12,6 +11,7 @@ import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTest
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 import static io.restassured.RestAssured.given;
 /**
@@ -48,7 +48,7 @@ public class GreetingControllerUnauthenticatedWhitelist2Test {
     public void postIsNotAllowed() throws Exception {
         given()
                 .contentType(ContentType.JSON)
-                .body(new ObjectMapper().writeValueAsString(new Greeting(1, "x")))
+                .body(JsonMapper.shared().writeValueAsString(new Greeting(1, "x")))
                 .when()
                 .log().all()
                 .post("http://localhost:" + port + "/unprotected")

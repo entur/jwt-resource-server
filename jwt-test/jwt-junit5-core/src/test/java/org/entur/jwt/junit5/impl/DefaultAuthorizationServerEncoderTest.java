@@ -134,12 +134,43 @@ public class DefaultAuthorizationServerEncoderTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = { "HS256", "none" })
+    @ValueSource(strings = { "HS256", "none", "EdDSA", "unknown" })
     public void testUnsupportedAlgorithm(String algorithm) {
         Map<String, Object> headers = new HashMap<>();
         headers.put("alg", algorithm);
 
         assertThrows(IllegalArgumentException.class, () -> encoder.getToken(null, new HashMap<>(), headers));
+    }
+
+    @Test
+    public void testAlgorithmIsNotCaseSensitive() throws Exception {
+        assertThat(getHeader("alg", "es256").get("alg").asString()).isEqualTo("ES256");
+    }
+
+    @Test
+    public void testNullAndEmptyStandardHeadersAreNotWritten() throws Exception {
+        assertThat(getHeader("kid", "").has("kid")).isFalse();
+        assertThat(getHeader("kid", null).has("kid")).isFalse();
+        assertThat(getHeader("typ", "").has("typ")).isFalse();
+        assertThat(getHeader("myHeader", null).has("myHeader")).isFalse();
+    }
+
+    @Test
+    public void testCustomHeadersAreWritten() throws Exception {
+        JsonNode header = getHeader("myHeader", "myValue");
+        assertThat(header.get("myHeader").asString()).isEqualTo("myValue");
+        // default headers
+        assertThat(header.get("alg").asString()).isEqualTo("RS256");
+        assertThat(header.get("typ").asString()).isEqualTo("JWT");
+        assertThat(header.has("kid")).isTrue();
+    }
+
+    private JsonNode getHeader(String name, Object value) {
+        Map<String, Object> headers = new HashMap<>();
+        headers.put(name, value);
+
+        String token = encoder.getToken(null, new HashMap<>(), headers);
+        return JSON_MAPPER.readTree(Base64.getUrlDecoder().decode(token.substring(0, token.indexOf('.'))));
     }
 
     @Test

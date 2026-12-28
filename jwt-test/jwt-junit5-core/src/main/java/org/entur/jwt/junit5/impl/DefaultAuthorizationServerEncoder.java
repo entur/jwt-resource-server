@@ -1,22 +1,24 @@
 package org.entur.jwt.junit5.impl;
 
-import io.jsonwebtoken.JwtBuilder;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.SignatureAlgorithm;
 import org.entur.jwt.junit5.AuthorizationServerEncoder;
 import tools.jackson.databind.cfg.DateTimeFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.annotation.Annotation;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.GeneralSecurityException;
 import java.security.NoSuchAlgorithmException;
+import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.security.Signature;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECGenParameterSpec;
+import java.security.spec.MGF1ParameterSpec;
+import java.security.spec.PSSParameterSpec;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Calendar;
@@ -25,15 +27,18 @@ import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 public class DefaultAuthorizationServerEncoder implements AuthorizationServerEncoder {
 
-    // like the JWT library, write dates in other claims than the date claims as milliseconds
+    // write dates in other claims than the date claims as milliseconds
     private static final JsonMapper JSON_MAPPER = JsonMapper.builder().enable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS).build();
 
     // claims with a NumericDate (seconds) value
     private static final Set<String> dateClaims = Set.of("exp", "nbf", "iat");
+
+    private static final Set<String> standardStringHeaders = Set.of("typ", "cty", "kid");
 
     private static final Set<String> standardClaims;
 
@@ -103,6 +108,54 @@ public class DefaultAuthorizationServerEncoder implements AuthorizationServerEnc
                 }
             }
             return null;
+        }
+    }
+
+    /**
+     * Supported signature algorithms (RFC 7518 section 3.1), with their Java names.
+     */
+
+    protected enum SigningAlgorithm {
+        RS256("SHA256withRSA", null),
+        RS384("SHA384withRSA", null),
+        RS512("SHA512withRSA", null),
+        PS256("RSASSA-PSS", new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, PSSParameterSpec.TRAILER_FIELD_BC)),
+        PS384("RSASSA-PSS", new PSSParameterSpec("SHA-384", "MGF1", MGF1ParameterSpec.SHA384, 48, PSSParameterSpec.TRAILER_FIELD_BC)),
+        PS512("RSASSA-PSS", new PSSParameterSpec("SHA-512", "MGF1", MGF1ParameterSpec.SHA512, 64, PSSParameterSpec.TRAILER_FIELD_BC)),
+        // the P1363 format is the concatenation of R and S, as in JSON Web Signatures (the default is DER)
+        ES256("SHA256withECDSAinP1363Format", null),
+        ES384("SHA384withECDSAinP1363Format", null),
+        ES512("SHA512withECDSAinP1363Format", null);
+
+        private final String standardName;
+        private final PSSParameterSpec parameters;
+
+        SigningAlgorithm(String standardName, PSSParameterSpec parameters) {
+            this.standardName = standardName;
+            this.parameters = parameters;
+        }
+
+        public static SigningAlgorithm forName(String name) {
+            for (SigningAlgorithm algorithm : values()) {
+                if (algorithm.name().equalsIgnoreCase(name)) {
+                    return algorithm;
+                }
+            }
+            throw new IllegalArgumentException("Unsupported algorithm " + name + ", expected one of " + Arrays.toString(values()));
+        }
+
+        protected byte[] sign(PrivateKey privateKey, byte[] content) {
+            try {
+                Signature signature = Signature.getInstance(standardName);
+                if (parameters != null) {
+                    signature.setParameter(parameters);
+                }
+                signature.initSign(privateKey);
+                signature.update(content);
+                return signature.sign();
+            } catch (GeneralSecurityException e) {
+                throw new IllegalStateException(e);
+            }
         }
     }
 
@@ -204,11 +257,8 @@ public class DefaultAuthorizationServerEncoder implements AuthorizationServerEnc
 
     @Override
     public String getToken(Annotation authorizationServer, Map<String, Object> claims, Map<String, Object> headers) {
-        SignatureAlgorithm algorithm = SignatureAlgorithm.RS256;
         String algorithmName = (String) headers.get("alg");
-        if (algorithmName != null) {
-            algorithm = SignatureAlgorithm.forName(algorithmName);
-        }
+        SigningAlgorithm algorithm = algorithmName != null ? SigningAlgorithm.forName(algorithmName) : SigningAlgorithm.RS256;
         KeyPair signingKeyPair = getKeyPair(algorithm);
 
         if (!headers.containsKey("typ")) {
@@ -218,28 +268,38 @@ public class DefaultAuthorizationServerEncoder implements AuthorizationServerEnc
             headers.put("kid", getKeyId(signingKeyPair.getPublic()));
         }
 
-        JwtBuilder builder = Jwts.builder().setHeader(headers).content(toJson(claims));
+        String content = toBase64Url(toJson(algorithm, headers)) + "." + toBase64Url(toJson(claims));
 
-        return builder.signWith(signingKeyPair.getPrivate(), algorithm).compact();
+        return content + "." + toBase64Url(algorithm.sign(signingKeyPair.getPrivate(), content.getBytes(StandardCharsets.US_ASCII)));
     }
 
-    protected KeyPair getKeyPair(SignatureAlgorithm algorithm) {
-        if (algorithm.isRsa()) {
-            return keyPair;
+    private static String toBase64Url(byte[] bytes) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    protected KeyPair getKeyPair(SigningAlgorithm algorithm) {
+        EllipticCurve curve = EllipticCurve.forAlgorithm(algorithm.name());
+        return curve != null ? ellipticCurveKeyPairs.get(curve) : keyPair;
+    }
+
+    private byte[] toJson(SigningAlgorithm algorithm, Map<String, Object> headers) {
+        Map<String, Object> header = new LinkedHashMap<>(headers);
+        header.put("alg", algorithm.name());
+
+        // skip null values and empty standard headers, so that tokens without a type or key id can be created
+        header.values().removeIf(Objects::isNull);
+        for (String name : standardStringHeaders) {
+            header.remove(name, "");
         }
-        EllipticCurve curve = EllipticCurve.forAlgorithm(algorithm.getValue());
-        if (curve != null) {
-            return ellipticCurveKeyPairs.get(curve);
-        }
-        throw new IllegalArgumentException("Unsupported algorithm " + algorithm.getValue() + ", expected RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 or ES512");
+        return JSON_MAPPER.writeValueAsBytes(header);
     }
 
     private byte[] toJson(Map<String, Object> claims) {
-        // serialize the claims ourselves, as given: the JWT library converts or rejects standard claims of other types
-        // (and drops null and empty values), so tokens with malformed standard claims could not be created
+        // serialize the claims ourselves, as given: JWT libraries convert or reject standard claims of other types
+        // (and drop null and empty values), so tokens with malformed standard claims could not be created
         Map<String, Object> payload = new LinkedHashMap<>(claims);
 
-        // like the JWT library, write dates in the date claims as seconds
+        // write dates in the date claims as seconds
         for (String name : dateClaims) {
             Object value = payload.get(name);
             if (value instanceof Date date) {
