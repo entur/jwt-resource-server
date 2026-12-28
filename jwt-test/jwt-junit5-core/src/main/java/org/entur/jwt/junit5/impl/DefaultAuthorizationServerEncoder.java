@@ -9,6 +9,7 @@ import com.nimbusds.jose.Payload;
 import com.nimbusds.jose.crypto.ECDSASigner;
 import com.nimbusds.jose.crypto.RSASSASigner;
 import org.entur.jwt.junit5.AuthorizationServerEncoder;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.cfg.DateTimeFeature;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -216,7 +217,7 @@ public class DefaultAuthorizationServerEncoder implements AuthorizationServerEnc
     @Override
     public String getToken(Annotation authorizationServer, Map<String, Object> claims, Map<String, Object> headers) {
         String algorithmName = (String) headers.get("alg");
-        JWSAlgorithm algorithm = algorithmName != null ? JWSAlgorithm.parse(algorithmName.toUpperCase(Locale.ROOT)) : JWSAlgorithm.RS256;
+        JWSAlgorithm algorithm = algorithmName != null ? toAlgorithm(algorithmName) : JWSAlgorithm.RS256;
         KeyPair signingKeyPair = getKeyPair(algorithm);
 
         if (!headers.containsKey("typ")) {
@@ -233,6 +234,15 @@ public class DefaultAuthorizationServerEncoder implements AuthorizationServerEnc
         } catch (JOSEException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    private static JWSAlgorithm toAlgorithm(String name) {
+        // the name is not case sensitive
+        JWSAlgorithm algorithm = JWSAlgorithm.parse(name.toUpperCase(Locale.ROOT));
+        if (JWSAlgorithm.Family.SIGNATURE.contains(algorithm)) {
+            return algorithm;
+        }
+        return JWSAlgorithm.parse(name);
     }
 
     protected KeyPair getKeyPair(JWSAlgorithm algorithm) {
@@ -254,13 +264,20 @@ public class DefaultAuthorizationServerEncoder implements AuthorizationServerEnc
     }
 
     private static JWSHeader toHeader(JWSAlgorithm algorithm, Map<String, Object> headers) {
-        Map<String, Object> header = new LinkedHashMap<>(headers);
+        // convert the values to plain JSON types ourselves, so that for example dates are written like in the claims
+        Map<String, Object> header = JSON_MAPPER.convertValue(headers, new TypeReference<LinkedHashMap<String, Object>>() {});
         header.put("alg", algorithm.getName());
 
-        // skip null values and empty standard headers, so that tokens without a type or key id can be created
+        // skip null values and blank standard headers, so that tokens without a type or key id can be created
         header.values().removeIf(Objects::isNull);
         for (String name : standardStringHeaders) {
-            header.remove(name, "");
+            if (header.get(name) instanceof String value && value.isBlank()) {
+                header.remove(name);
+            }
+        }
+        if (Boolean.FALSE.equals(header.get("b64"))) {
+            // the payload would not be encoded
+            throw new IllegalArgumentException("Unsupported header b64 with value false");
         }
         try {
             return JWSHeader.parse(header);

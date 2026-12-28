@@ -20,6 +20,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeType;
 
 import java.math.BigInteger;
+import java.net.URI;
 import java.util.Base64;
 import java.util.Calendar;
 import java.util.Date;
@@ -148,11 +149,38 @@ public class DefaultAuthorizationServerEncoderTest {
     }
 
     @Test
-    public void testNullAndEmptyStandardHeadersAreNotWritten() throws Exception {
-        assertThat(getHeader("kid", "").has("kid")).isFalse();
-        assertThat(getHeader("kid", null).has("kid")).isFalse();
-        assertThat(getHeader("typ", "").has("typ")).isFalse();
+    public void testUnsupportedAlgorithmIsReportedAsGiven() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> getHeader("alg", "EdDSA"));
+        assertThat(e).hasMessageThat().contains("EdDSA");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "typ", "cty", "kid" })
+    public void testNullAndBlankStandardHeadersAreNotWritten(String name) {
+        for (String value : new String[] { null, "", "  " }) {
+            assertThat(getHeader(name, value).has(name)).isFalse();
+        }
+    }
+
+    @Test
+    public void testNullCustomHeadersAreNotWritten() {
         assertThat(getHeader("myHeader", null).has("myHeader")).isFalse();
+    }
+
+    @Test
+    public void testDatesInHeadersAreWrittenAsMilliseconds() {
+        assertThat(getHeader("myDate", new Date(1700000000123L)).get("myDate").longValue()).isEqualTo(1700000000123L);
+    }
+
+    @Test
+    public void testHeadersAreConvertedToJson() {
+        assertThat(getHeader("jku", URI.create("https://localhost/jwks")).get("jku").asString()).isEqualTo("https://localhost/jwks");
+        assertThat(getHeader("crit", new String[] { "myHeader" }).get("crit").get(0).asString()).isEqualTo("myHeader");
+    }
+
+    @Test
+    public void testUnencodedPayloadIsNotSupported() {
+        assertThrows(IllegalArgumentException.class, () -> getHeader("b64", false));
     }
 
     @Test
