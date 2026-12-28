@@ -1,24 +1,29 @@
 package org.entur.jwt.junit5.impl;
 
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.JWSObject;
+import com.nimbusds.jose.JWSSigner;
+import com.nimbusds.jose.Payload;
+import com.nimbusds.jose.crypto.ECDSASigner;
+import com.nimbusds.jose.crypto.RSASSASigner;
 import org.entur.jwt.junit5.AuthorizationServerEncoder;
 import tools.jackson.databind.cfg.DateTimeFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.annotation.Annotation;
 import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.GeneralSecurityException;
 import java.security.NoSuchAlgorithmException;
-import java.security.PrivateKey;
 import java.security.PublicKey;
-import java.security.Signature;
+import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.ECGenParameterSpec;
-import java.security.spec.MGF1ParameterSpec;
-import java.security.spec.PSSParameterSpec;
+import java.text.ParseException;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Calendar;
@@ -26,6 +31,7 @@ import java.util.Date;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -108,54 +114,6 @@ public class DefaultAuthorizationServerEncoder implements AuthorizationServerEnc
                 }
             }
             return null;
-        }
-    }
-
-    /**
-     * Supported signature algorithms (RFC 7518 section 3.1), with their Java names.
-     */
-
-    protected enum SigningAlgorithm {
-        RS256("SHA256withRSA", null),
-        RS384("SHA384withRSA", null),
-        RS512("SHA512withRSA", null),
-        PS256("RSASSA-PSS", new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, PSSParameterSpec.TRAILER_FIELD_BC)),
-        PS384("RSASSA-PSS", new PSSParameterSpec("SHA-384", "MGF1", MGF1ParameterSpec.SHA384, 48, PSSParameterSpec.TRAILER_FIELD_BC)),
-        PS512("RSASSA-PSS", new PSSParameterSpec("SHA-512", "MGF1", MGF1ParameterSpec.SHA512, 64, PSSParameterSpec.TRAILER_FIELD_BC)),
-        // the P1363 format is the concatenation of R and S, as in JSON Web Signatures (the default is DER)
-        ES256("SHA256withECDSAinP1363Format", null),
-        ES384("SHA384withECDSAinP1363Format", null),
-        ES512("SHA512withECDSAinP1363Format", null);
-
-        private final String standardName;
-        private final PSSParameterSpec parameters;
-
-        SigningAlgorithm(String standardName, PSSParameterSpec parameters) {
-            this.standardName = standardName;
-            this.parameters = parameters;
-        }
-
-        public static SigningAlgorithm forName(String name) {
-            for (SigningAlgorithm algorithm : values()) {
-                if (algorithm.name().equalsIgnoreCase(name)) {
-                    return algorithm;
-                }
-            }
-            throw new IllegalArgumentException("Unsupported algorithm " + name + ", expected one of " + Arrays.toString(values()));
-        }
-
-        protected byte[] sign(PrivateKey privateKey, byte[] content) {
-            try {
-                Signature signature = Signature.getInstance(standardName);
-                if (parameters != null) {
-                    signature.setParameter(parameters);
-                }
-                signature.initSign(privateKey);
-                signature.update(content);
-                return signature.sign();
-            } catch (GeneralSecurityException e) {
-                throw new IllegalStateException(e);
-            }
         }
     }
 
@@ -258,7 +216,7 @@ public class DefaultAuthorizationServerEncoder implements AuthorizationServerEnc
     @Override
     public String getToken(Annotation authorizationServer, Map<String, Object> claims, Map<String, Object> headers) {
         String algorithmName = (String) headers.get("alg");
-        SigningAlgorithm algorithm = algorithmName != null ? SigningAlgorithm.forName(algorithmName) : SigningAlgorithm.RS256;
+        JWSAlgorithm algorithm = algorithmName != null ? JWSAlgorithm.parse(algorithmName.toUpperCase(Locale.ROOT)) : JWSAlgorithm.RS256;
         KeyPair signingKeyPair = getKeyPair(algorithm);
 
         if (!headers.containsKey("typ")) {
@@ -268,30 +226,47 @@ public class DefaultAuthorizationServerEncoder implements AuthorizationServerEnc
             headers.put("kid", getKeyId(signingKeyPair.getPublic()));
         }
 
-        String content = toBase64Url(toJson(algorithm, headers)) + "." + toBase64Url(toJson(claims));
-
-        return content + "." + toBase64Url(algorithm.sign(signingKeyPair.getPrivate(), content.getBytes(StandardCharsets.US_ASCII)));
+        try {
+            JWSObject jws = new JWSObject(toHeader(algorithm, headers), new Payload(toJson(claims)));
+            jws.sign(createSigner(signingKeyPair));
+            return jws.serialize();
+        } catch (JOSEException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
-    private static String toBase64Url(byte[] bytes) {
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    protected KeyPair getKeyPair(JWSAlgorithm algorithm) {
+        if (JWSAlgorithm.Family.RSA.contains(algorithm)) {
+            return keyPair;
+        }
+        EllipticCurve curve = EllipticCurve.forAlgorithm(algorithm.getName());
+        if (curve != null) {
+            return ellipticCurveKeyPairs.get(curve);
+        }
+        throw new IllegalArgumentException("Unsupported algorithm " + algorithm.getName() + ", expected RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 or ES512");
     }
 
-    protected KeyPair getKeyPair(SigningAlgorithm algorithm) {
-        EllipticCurve curve = EllipticCurve.forAlgorithm(algorithm.name());
-        return curve != null ? ellipticCurveKeyPairs.get(curve) : keyPair;
+    private static JWSSigner createSigner(KeyPair keyPair) throws JOSEException {
+        if (keyPair.getPrivate() instanceof ECPrivateKey privateKey) {
+            return new ECDSASigner(privateKey);
+        }
+        return new RSASSASigner(keyPair.getPrivate());
     }
 
-    private byte[] toJson(SigningAlgorithm algorithm, Map<String, Object> headers) {
+    private static JWSHeader toHeader(JWSAlgorithm algorithm, Map<String, Object> headers) {
         Map<String, Object> header = new LinkedHashMap<>(headers);
-        header.put("alg", algorithm.name());
+        header.put("alg", algorithm.getName());
 
         // skip null values and empty standard headers, so that tokens without a type or key id can be created
         header.values().removeIf(Objects::isNull);
         for (String name : standardStringHeaders) {
             header.remove(name, "");
         }
-        return JSON_MAPPER.writeValueAsBytes(header);
+        try {
+            return JWSHeader.parse(header);
+        } catch (ParseException e) {
+            throw new IllegalArgumentException("Invalid headers " + header, e);
+        }
     }
 
     private byte[] toJson(Map<String, Object> claims) {
