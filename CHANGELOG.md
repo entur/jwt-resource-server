@@ -1,4 +1,11 @@
 # CHANGELOG
+ - 8.1.0: The `jwt-junit5` modules sign test tokens using Nimbus JOSE + JWT and no longer bring in JJWT (`io.jsonwebtoken`), which is reported as vulnerable (CVE-2026-142242, no fixed version). This library did not use the affected code (reading encrypted tokens). Breaking changes:
+   - Backend: `jwt-spring-web` no longer brings in Jackson 2 (`com.fasterxml.jackson.core:jackson-databind`), which it did not use. Jackson 3 still uses `jackson-annotations` from Jackson 2.
+   - Backend and test: add your own dependency if your code uses JJWT or Jackson 2, and only got it through this library.
+   - Test: `jwt-junit5-core` brings in `com.nimbusds:nimbus-jose-jwt`. In a Maven application which otherwise only gets Nimbus through Spring Security, this can change the version used in production, even with test scope. Pin the version in `dependencyManagement` to avoid it.
+   - Test: the protected method `DefaultAuthorizationServerEncoder.getKeyPair` takes a Nimbus `JWSAlgorithm`. Subclasses overriding it must be updated.
+   - Test: unknown algorithms in `@AlgorithmHeader` fail with `IllegalArgumentException`.
+   - Test (custom encoders only): the `crit` header is always written as given, and `b64` with value `false` fails.
  - 8.0.0: Spring Boot 4.2. See [the 7 to 8 migration guide](docs/migration-7-to-8/README.md). Breaking changes:
    - Backend: `entur.jwt.claims.audiences` is required when JWT is enabled with at least one enabled tenant (unless the application provides its own `EnturJwtValidators` bean).
    - Backend: JWTs without an expiry (`exp` claim) are rejected. Previously they were accepted and never expired.

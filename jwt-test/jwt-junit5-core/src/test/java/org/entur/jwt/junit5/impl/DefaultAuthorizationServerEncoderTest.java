@@ -20,6 +20,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeType;
 
 import java.math.BigInteger;
+import java.net.URI;
 import java.util.Base64;
 import java.util.Calendar;
 import java.util.Date;
@@ -134,12 +135,75 @@ public class DefaultAuthorizationServerEncoderTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = { "HS256", "none" })
+    @ValueSource(strings = { "HS256", "none", "EdDSA", "unknown" })
     public void testUnsupportedAlgorithm(String algorithm) {
         Map<String, Object> headers = new HashMap<>();
         headers.put("alg", algorithm);
 
         assertThrows(IllegalArgumentException.class, () -> encoder.getToken(null, new HashMap<>(), headers));
+    }
+
+    @Test
+    public void testAlgorithmIsNotCaseSensitive() throws Exception {
+        assertThat(getHeader("alg", "es256").get("alg").asString()).isEqualTo("ES256");
+    }
+
+    @Test
+    public void testUnsupportedAlgorithmIsReportedAsGiven() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> getHeader("alg", "EdDSA"));
+        assertThat(e).hasMessageThat().contains("EdDSA");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "typ", "cty", "kid" })
+    public void testNullAndBlankStandardHeadersAreNotWritten(String name) {
+        for (String value : new String[] { null, "", "  " }) {
+            assertThat(getHeader(name, value).has(name)).isFalse();
+        }
+    }
+
+    @Test
+    public void testNullCustomHeadersAreNotWritten() {
+        assertThat(getHeader("myHeader", null).has("myHeader")).isFalse();
+    }
+
+    @Test
+    public void testDatesInHeadersAreWrittenAsMilliseconds() {
+        assertThat(getHeader("myDate", new Date(1700000000123L)).get("myDate").longValue()).isEqualTo(1700000000123L);
+    }
+
+    @Test
+    public void testHeadersAreConvertedToJson() {
+        assertThat(getHeader("myHeader", new byte[] { 1, 2 }).get("myHeader").asString()).isEqualTo("AQI=");
+        assertThat(getHeader("myHeader", new MyValue("a")).get("myHeader").get("name").asString()).isEqualTo("a");
+        assertThat(getHeader("jku", URI.create("https://localhost/jwks")).get("jku").asString()).isEqualTo("https://localhost/jwks");
+        assertThat(getHeader("crit", new String[] { "myHeader" }).get("crit").get(0).asString()).isEqualTo("myHeader");
+    }
+
+    @Test
+    public void testUnencodedPayloadIsNotSupported() {
+        assertThrows(IllegalArgumentException.class, () -> getHeader("b64", false));
+    }
+
+    @Test
+    public void testCustomHeadersAreWritten() throws Exception {
+        JsonNode header = getHeader("myHeader", "myValue");
+        assertThat(header.get("myHeader").asString()).isEqualTo("myValue");
+        // default headers
+        assertThat(header.get("alg").asString()).isEqualTo("RS256");
+        assertThat(header.get("typ").asString()).isEqualTo("JWT");
+        assertThat(header.has("kid")).isTrue();
+    }
+
+    public record MyValue(String name) {
+    }
+
+    private JsonNode getHeader(String name, Object value) {
+        Map<String, Object> headers = new HashMap<>();
+        headers.put(name, value);
+
+        String token = encoder.getToken(null, new HashMap<>(), headers);
+        return JSON_MAPPER.readTree(Base64.getUrlDecoder().decode(token.substring(0, token.indexOf('.'))));
     }
 
     @Test
